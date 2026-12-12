@@ -67,7 +67,7 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npm run dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: firedog-pr-build
           path: dist/release/*
@@ -88,12 +88,12 @@ jobs:
         run: |
           npm run snap -- --kind=pods --keys=Enter,ArrowDown --out="$RUNNER_TEMP/ui-snapshot.png"
           test "$(stat -f%z "$RUNNER_TEMP/ui-snapshot.png")" -gt 100000 # a blank render would be tiny
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ui-snapshot
           path: ${{ runner.temp }}/ui-snapshot.png
           retention-days: 7
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: e2e-failure-screenshots
