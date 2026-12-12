@@ -1,0 +1,5 @@
+name: Firedog CodeQL config
+# Test code builds JavaScript strings from literal test constants and never ships in the app,
+# so it is excluded; the application code (main.js, preload.js, renderer/) is fully analysed.
+paths-ignore:
+  - test
