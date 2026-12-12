@@ -36,9 +36,6 @@
   "bugs": {
     "url": "https://github.com/DorianTs/firedog/issues"
   },
-  "os": [
-    "darwin"
-  ],
   "engines": {
     "node": ">=20"
   }
