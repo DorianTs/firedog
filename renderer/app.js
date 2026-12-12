@@ -1279,13 +1279,14 @@ function openAsk(sel) {
   askBox.hidden = false; $('#askQ').focus();
 }
 function stopAsk() { if (ASK.running && ASK.id) kube.askStop(ASK.id); ASK.running = false; }
-function paintAsk() { // coalesce streamed chunks into ~60 repaints a second (a timer, so it also works while the window is hidden)
+function paintAsk(now) { // streamed chunks are coalesced into ~60 repaints a second (a timer, so it also works while the window is hidden); the final state paints at once
   clearTimeout(ASK.raf);
-  ASK.raf = setTimeout(() => {
+  const draw = () => {
     const o = $('#askOut'), stick = o.scrollTop + o.clientHeight >= o.scrollHeight - 30;
     o.innerHTML = ASK.out ? md(ASK.out) : '<span class="thinking">Thinking…</span>';
     if (stick) o.scrollTop = o.scrollHeight;
-  }, 16);
+  };
+  if (now) draw(); else ASK.raf = setTimeout(draw, 16);
 }
 function runAsk(question) {
   question = (question || '').trim(); if (!question || !ASK.text) return;
@@ -1313,7 +1314,7 @@ kube.onTerm((msg) => {
 kube.onAsk((msg) => {
   if (msg.id !== ASK.id) return;
   if (msg.t === 'delta') { ASK.out += msg.d; paintAsk(); }
-  else if (msg.t === 'done') { ASK.running = false; if (!ASK.out && msg.d) ASK.out = msg.d; paintAsk(); $('#askCopy').hidden = !ASK.out; }
+  else if (msg.t === 'done') { ASK.running = false; if (!ASK.out && msg.d) ASK.out = msg.d; paintAsk(true); $('#askCopy').hidden = !ASK.out; }
   else if (msg.t === 'error') { ASK.running = false; $('#askOut').innerHTML = (ASK.out ? md(ASK.out) : '') + `<div class="err">${esc(msg.d)}</div>`; }
 });
 const closeAsk = () => { stopAsk(); askBox.hidden = true; if (document.activeElement === $('#askQ')) $('#askQ').blur(); }; // don't leave the keyboard stuck in a hidden box

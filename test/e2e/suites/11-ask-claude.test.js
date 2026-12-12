@@ -16,7 +16,7 @@ module.exports = {
       const ctx = await t.ev(`document.getElementById('askCtx').textContent`); t.ok(/payments-east-1/.test(ctx) && /checkout/.test(ctx) && /describe/.test(ctx), `context line: ${ctx}`);
     });
     await t.test('a quick prompt streams an answer rendered with code blocks', async () => {
-      await t.ev(`document.querySelector('.ask-quick button').click()`); await t.waitFor(`!ASK.running && ASK.out.length > 20`, 15000, 'the answer');
+      await t.ev(`document.querySelector('.ask-quick button').click()`); await t.waitFor(`!ASK.running && document.getElementById('askOut').innerHTML.includes('<pre class="code">')`, 15000, 'the finished answer to be shown');
       const html = await t.ev(`document.getElementById('askOut').innerHTML`); t.ok(/ran out of memory/.test(html), 'streamed text'); t.ok(/<pre class="code">kubectl describe pod x/.test(html), 'fenced code is rendered as a code block');
       t.eq(await t.ev(`document.getElementById('askCopy').hidden`), false, 'a Copy button appears');
     });
