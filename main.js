@@ -5,6 +5,8 @@ const fs = require('fs');
 const os = require('os');
 
 // GUI-launched apps lack the shell PATH; kubectl exec plugins (aws, gke-gcloud-auth-plugin) and `claude` need it.
+// FIREDOG_PROFILE=<name> keeps an isolated settings folder ("Firedog-<name>") so an experimental build never touches your real saved panes and layout.
+if (/^[a-z0-9_-]{1,30}$/i.test(process.env.FIREDOG_PROFILE || '')) app.setPath('userData', path.join(app.getPath('appData'), `Firedog-${process.env.FIREDOG_PROFILE}`));
 // FIREDOG_PATH_PREPEND (colon separated) is a test/CI hook: directories searched before the real PATH, so tests can swap in a fake kubectl / claude.
 const extra = [...(process.env.FIREDOG_PATH_PREPEND ? process.env.FIREDOG_PATH_PREPEND.split(':').filter(Boolean) : []), '/opt/homebrew/bin', '/usr/local/bin', '/opt/homebrew/sbin', `${process.env.HOME}/.local/bin`];
 const ENV = { ...process.env, PATH: [...extra, process.env.PATH || ''].join(':') };
@@ -163,7 +165,7 @@ ipcMain.handle('scale', wrap(async (ctx, ns, kind, name, n) => {
 // ---- the app used to be called Ember: carry its saved panes / usage order over to the new settings folder once ----
 try {
   const next = path.join(app.getPath('userData'), 'scope.json'), prev = path.join(app.getPath('appData'), 'ember', 'scope.json');
-  if (!fs.existsSync(next) && fs.existsSync(prev)) { fs.mkdirSync(path.dirname(next), { recursive: true }); fs.copyFileSync(prev, next); }
+  if (!process.env.FIREDOG_PROFILE && !fs.existsSync(next) && fs.existsSync(prev)) { fs.mkdirSync(path.dirname(next), { recursive: true }); fs.copyFileSync(prev, next); }
 } catch {}
 
 // ---- last-used scope (panes: cluster / namespace / resource type), written synchronously ----

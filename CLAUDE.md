@@ -26,10 +26,30 @@ npm install
 npm start                 # run the app against the real kubeconfig
 npm run lint              # ESLint (also catches syntax errors)
 npm test                  # all e2e suites (~30 s); npm test -- layout  runs suites whose filename contains "layout"
+npm run snap -- --kind=pods --keys=Enter --out=/tmp/x.png   # render a screen to a PNG (no window)
+npm run dev               # run from source (isolated settings)
+npm run try               # build the .app and run it from dist/ (isolated settings, installs nothing)
 npm run package           # build + ad-hoc sign + sanity-check dist/Firedog-darwin-arm64/Firedog.app
 npm run dist              # package + .dmg/.zip/checksums in dist/release
 npm run screenshots       # regenerate docs/screenshots from fake data
 ```
+
+## Trying your changes (read before launching anything)
+
+| I want to… | Run | Notes |
+|---|---|---|
+| check behaviour | `npm test` (or `npm test -- layout`) | real app, fake cluster, **windows hidden**; ~30 s |
+| **see** what a UI change looks like | `npm run snap -- --kind=pods --keys=Enter,ArrowDown --out=/tmp/x.png`, then open the PNG | renders a screen from the fake data with **no window on screen** (options in `scripts/snap.js`); for anything fancier write a suite and call `t.screenshot('name')` |
+| run my change against my real clusters | `npm run dev` | opens a window; uses an isolated settings folder (`Firedog-dev`) |
+| run the packaged `.app` with my change | `npm run try` | builds it, runs it from `dist/`, isolated settings (`Firedog-try`); **installs nothing** |
+| install my build as *the* app | `./build.sh --yes` | **replaces `/Applications/Firedog.app`** and quits it: only when the person explicitly asks |
+
+Rules for agents working on someone's machine:
+* A visible window takes the person's keyboard focus. **Tell them before** `npm run dev` / `npm run try`. Prefer `npm test` and `npm run snap`, which never show a window.
+* Never run `./build.sh --yes` unless asked: it overwrites their installed Firedog.
+* Don't loop the whole suite; one run is enough locally (CI re-checks stability).
+* Settings are per profile (`FIREDOG_PROFILE=<name>` → `~/Library/Application Support/Firedog-<name>`), so experiments never touch their real saved panes and layout.
+* For a UI change, run `npm run snap` for the affected screen(s) and include the picture in the PR description.
 
 ## Before you open a PR (do all of these)
 
