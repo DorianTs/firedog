@@ -1,0 +1,45 @@
+{
+  "name": "firedog",
+  "version": "0.1.0",
+  "description": "Firedog - a fiery, modern desktop UI for Kubernetes (k9s-inspired)",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "lint": "eslint .",
+    "check": "npm run lint",
+    "test": "node test/e2e/run.js",
+    "package": "sh scripts/package-mac.sh",
+    "dist": "sh scripts/package-mac.sh && sh scripts/make-dmg.sh",
+    "screenshots": "node scripts/screenshots.js"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "@eslint/js": "^10.0.1",
+    "electron": "^45.7.0",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "node-pty": "^1.1.0"
+  },
+  "productName": "Firedog",
+  "private": true,
+  "author": "DorianTs",
+  "homepage": "https://github.com/DorianTs/firedog",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DorianTs/firedog.git"
+  },
+  "bugs": {
+    "url": "https://github.com/DorianTs/firedog/issues"
+  },
+  "os": [
+    "darwin"
+  ],
+  "engines": {
+    "node": ">=20"
+  }
+}

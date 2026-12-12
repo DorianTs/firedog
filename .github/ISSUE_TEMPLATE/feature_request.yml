@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest an idea
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The problem first, the solution second
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like Firedog to do?
+  - type: textarea
+    id: k9s
+    attributes:
+      label: Is there a k9s equivalent?
+      description: If k9s already does this, which key or command?

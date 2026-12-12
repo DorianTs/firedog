@@ -1,0 +1,16 @@
+# gitleaks configuration: scan with the default rules, minus our deliberately fake test data.
+title = "Firedog gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "fake credentials used by the test fixtures"
+paths = [
+  '''^test/fixtures/''',
+  '''^test/e2e/suites/''',
+]
+regexes = [
+  '''hunter2-FAKE''',
+  '''aHVudGVyMi1GQUtF''',
+]

@@ -1,0 +1,178 @@
+#!/usr/bin/env node
+'use strict';
+/*
+ * Fake kubectl for Firedog's tests. It serves deterministic, made-up cluster data so the test suite
+ * (and CI) never needs a real cluster. Only the calls Firedog makes are implemented.
+ *
+ * FIREDOG_FAKE_LOG  file that records every mutating call (delete / rollout / scale / exec), one per line.
+ */
+const fs = require('fs');
+const { spawn } = require('child_process');
+
+const args = process.argv.slice(2);
+const LOG = process.env.FIREDOG_FAKE_LOG;
+const log = (line) => { if (LOG) fs.appendFileSync(LOG, line + '\n'); };
+const flag = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
+const die = (msg, code = 1) => { process.stderr.write(msg + '\n'); process.exit(code); };
+const out = (s) => process.stdout.write(s);
+
+/* ------------------------------------------------------------------ contexts ------------- */
+const CONTEXTS = ['broken-east-1', 'minikube', 'orders-east-1', 'payments-dev-east-1', 'payments-east-1', 'payments-staging-east-1', 'payments-west-2', 'legacy-production-main'];
+const NO_GATEWAY_CRDS = new Set(['orders-east-1', 'minikube']); // clusters without Gateway API / Envoy Gateway
+if (args[0] === 'config') {
+  if (args[1] === 'get-contexts') return out(CONTEXTS.join('\n') + '\n');
+  if (args[1] === 'current-context') return out('payments-east-1\n');
+}
+
+const ctx = flag('--context') || 'payments-east-1';
+if (!CONTEXTS.includes(ctx)) die(`error: context "${ctx}" does not exist`);
+if (ctx === 'broken-east-1') die("E1212 10:00:00.000000    1 memcache.go:265] couldn't get current server API group list: Get \"https://example.invalid/api?timeout=32s\": getting credentials: exec: executable aws failed with exit code 255\nUnable to connect to the server: getting credentials: exec: executable aws failed with exit code 255");
+
+/* ------------------------------------------------------------------ data ----------------- */
+const NOW = Date.now();
+const ago = (hours) => new Date(NOW - hours * 3600e3).toISOString();
+const NAMESPACES = ['batch', 'checkout', 'default', 'kube-system', 'monitoring', 'payments'];
+
+function pod(ns, name, o = {}) {
+  const containers = (o.containers || ['app']).map((c) => ({
+    name: c, image: `registry.example.com/${c}:1.4.2`, ports: c === 'app' ? [{ containerPort: 8080, protocol: 'TCP', name: 'http' }] : [],
+    resources: { requests: { cpu: '100m', memory: '128Mi' }, limits: { cpu: '500m', memory: '512Mi' } },
+    env: [{ name: 'LOG_LEVEL', value: 'info' }, { name: 'DB_PASSWORD', valueFrom: { secretKeyRef: { name: 'db-credentials', key: 'password' } } }],
+  }));
+  const state = o.state || 'Running';
+  const cstat = containers.map((c, i) => {
+    const bad = i === 0 && (state === 'CrashLoopBackOff' || state === 'ImagePullBackOff' || state === 'ContainerCreating');
+    const s = { name: c.name, image: c.image, imageID: `registry.example.com/${c.name}@sha256:abc${i}`, containerID: `containerd://deadbeef${i}`, ready: !bad && state !== 'Pending' && state !== 'Completed' && !o.notReady, restartCount: i === 0 ? (o.restarts || 0) : 0 };
+    if (state === 'Completed') s.state = { terminated: { reason: 'Completed', exitCode: 0, finishedAt: ago(3) } };
+    else if (bad && state === 'CrashLoopBackOff') { s.state = { waiting: { reason: 'CrashLoopBackOff' } }; s.lastState = { terminated: { reason: 'OOMKilled', exitCode: 137, finishedAt: ago(0.1) } }; }
+    else if (bad) s.state = { waiting: { reason: state } };
+    else s.state = { running: { startedAt: ago(o.ageH || 48) } };
+    return s;
+  });
+  return {
+    metadata: { name, namespace: ns, creationTimestamp: ago(o.ageH || 48), labels: { app: name.replace(/-[a-z0-9]+(-[a-z0-9]+)?$/, '') } },
+    spec: { nodeName: `ip-10-0-${(name.length * 7) % 200}-${(name.length * 13) % 200}.ec2.internal`, containers, ...(o.init ? { initContainers: [{ name: 'migrate', image: 'registry.example.com/migrate:1.0' }] } : {}) },
+    status: {
+      phase: state === 'Completed' ? 'Succeeded' : state === 'Pending' ? 'Pending' : 'Running', podIP: `10.0.${(name.length * 5) % 250}.${(name.length * 11) % 250}`,
+      containerStatuses: cstat,
+      ...(o.init ? { initContainerStatuses: [{ name: 'migrate', ready: true, restartCount: 0, state: { terminated: { reason: 'Completed', exitCode: 0 } } }] } : {}),
+    },
+  };
+}
+
+function world() {
+  const pods = [
+    pod('checkout', 'checkout-api-7d9f8b6c4-x2k9p', { containers: ['app', 'sidecar'], init: true }),
+    pod('checkout', 'checkout-api-7d9f8b6c4-q8w1n', { containers: ['app', 'sidecar'], restarts: 1 }),
+    pod('checkout', 'checkout-worker-0', {}), pod('checkout', 'checkout-worker-1', { notReady: true }),
+    ...[0, 1, 2].map((i) => pod('checkout', `redis-ha-server-${i}`, { containers: ['redis', 'sentinel', 'split-brain-fix'] })),
+    ...['bcd4f', 'fx9aa', 'kk3z1'].map((h) => pod('checkout', `redis-ha-haproxy-${h}`, {})),
+    pod('payments', 'payments-gateway-5c7d-abc12', { containers: ['app', 'proxy'], state: 'CrashLoopBackOff', restarts: 14 }),
+    pod('payments', 'payments-ledger-0', {}), pod('payments', 'report-gen-9a1', { state: 'ImagePullBackOff' }),
+    pod('payments', 'spark-driver-8821', { state: 'ContainerCreating' }), pod('payments', 'nightly-backup-28391', { state: 'Completed' }),
+    ...[0, 1, 2].map((i) => pod('monitoring', `metrics-agent-${i}`, {})),
+    pod('kube-system', 'coredns-6d8c4cb4d-zr5tj', {}), pod('kube-system', 'coredns-6d8c4cb4d-v2m8n', {}), pod('kube-system', 'kube-proxy-k8x2p', {}),
+    ...Array.from({ length: 150 }, (_, i) => pod('batch', `batch-worker-${String(i).padStart(3, '0')}`, { ageH: 5 + (i % 40) })),
+  ];
+  const dep = (ns, name, r, ready) => ({ metadata: { name, namespace: ns, creationTimestamp: ago(500) }, spec: { replicas: r }, status: { replicas: r, readyReplicas: ready, updatedReplicas: r, availableReplicas: ready } });
+  const svc = (ns, name, type = 'ClusterIP') => ({ metadata: { name, namespace: ns, creationTimestamp: ago(900) }, spec: { type, clusterIP: `172.20.${name.length}.${name.length * 3}`, ports: [{ port: 80, protocol: 'TCP' }] }, status: type === 'LoadBalancer' ? { loadBalancer: { ingress: [{ hostname: 'lb.example.com' }] } } : {} });
+  const cond = (type, status) => ({ type, status, reason: type });
+  const route = (ns, name, host, accepted = 'True') => ({ metadata: { name, namespace: ns, creationTimestamp: ago(2000) }, spec: { hostnames: [host], parentRefs: [{ name: 'main-gateway', namespace: 'default', sectionName: 'https' }], rules: [{ backendRefs: [{ name: name.replace('-route', ''), port: 8080 }] }] }, status: { parents: [{ conditions: [cond('Accepted', accepted), cond('ResolvedRefs', 'True')] }] } });
+  const secret = (ns, name) => ({ metadata: { name, namespace: ns, creationTimestamp: ago(3000) }, type: 'Opaque', data: { password: Buffer.from('hunter2-FAKE').toString('base64') } });
+  return {
+    pods, namespaces: NAMESPACES.map((n) => ({ metadata: { name: n, creationTimestamp: ago(5000) }, status: { phase: 'Active' } })),
+    deployments: [dep('checkout', 'checkout-api', 2, 2), dep('checkout', 'checkout-worker', 2, 1), dep('payments', 'payments-gateway', 1, 0), dep('payments', 'payments-ledger', 1, 1), dep('monitoring', 'metrics-agent', 3, 3), dep('kube-system', 'coredns', 2, 2)],
+    statefulsets: [dep('checkout', 'redis-ha-server', 3, 3)],
+    services: [svc('checkout', 'checkout-api', 'LoadBalancer'), svc('checkout', 'redis-ha'), svc('payments', 'payments-gateway'), svc('payments', 'payments-ledger'), svc('kube-system', 'kube-dns')],
+    secrets: [secret('checkout', 'db-credentials'), secret('payments', 'api-token'), secret('payments', 'tls-cert')],
+    configmaps: [{ metadata: { name: 'app-config', namespace: 'checkout', creationTimestamp: ago(800) }, data: { a: '1', b: '2' } }],
+    nodes: [{ metadata: { name: 'ip-10-0-1-10.ec2.internal', creationTimestamp: ago(2400), labels: { 'node.kubernetes.io/instance-type': 'm6g.xlarge', 'topology.kubernetes.io/zone': 'us-east-1a' } }, status: { conditions: [{ type: 'Ready', status: 'True' }], nodeInfo: { architecture: 'arm64', kubeletVersion: 'v1.30.1' } } }],
+    events: [{ metadata: { name: 'ev1', namespace: 'payments', creationTimestamp: ago(0.2) }, type: 'Warning', reason: 'BackOff', message: 'Back-off restarting failed container', involvedObject: { kind: 'Pod', name: 'payments-gateway-5c7d-abc12' }, count: 14, lastTimestamp: ago(0.2) }],
+    'httproutes.gateway.networking.k8s.io': [route('checkout', 'checkout-api-route', 'shop.example.com'), route('payments', 'payments-gateway-route', 'pay.example.com'), route('payments', 'ledger-route', 'ledger.example.com', 'False')],
+    'gateways.gateway.networking.k8s.io': [{ metadata: { name: 'main-gateway', namespace: 'default', creationTimestamp: ago(3000) }, spec: { gatewayClassName: 'envoy', listeners: [{ name: 'https', port: 443, protocol: 'HTTPS' }] }, status: { addresses: [{ value: 'gw.example.com' }], conditions: [cond('Programmed', 'True')] } }],
+    'gatewayclasses.gateway.networking.k8s.io': [{ metadata: { name: 'envoy', creationTimestamp: ago(3000) }, spec: { controllerName: 'gateway.envoyproxy.io/gatewayclass-controller' }, status: { conditions: [cond('Accepted', 'True')] } }],
+  };
+}
+
+const GATEWAY_CRDS = [
+  ['httproutes.gateway.networking.k8s.io', 'gateway.networking.k8s.io', 'HTTPRoute', 'httproutes', 'Namespaced'], ['gateways.gateway.networking.k8s.io', 'gateway.networking.k8s.io', 'Gateway', 'gateways', 'Namespaced'],
+  ['gatewayclasses.gateway.networking.k8s.io', 'gateway.networking.k8s.io', 'GatewayClass', 'gatewayclasses', 'Cluster'], ['grpcroutes.gateway.networking.k8s.io', 'gateway.networking.k8s.io', 'GRPCRoute', 'grpcroutes', 'Namespaced'],
+  ['securitypolicies.gateway.envoyproxy.io', 'gateway.envoyproxy.io', 'SecurityPolicy', 'securitypolicies', 'Namespaced'], ['backendtrafficpolicies.gateway.envoyproxy.io', 'gateway.envoyproxy.io', 'BackendTrafficPolicy', 'backendtrafficpolicies', 'Namespaced'],
+];
+const OTHER_CRDS = [['certificates.cert-manager.io', 'cert-manager.io', 'Certificate', 'certificates', 'Namespaced']];
+
+/* ------------------------------------------------------------------ helpers -------------- */
+function toYaml(v, ind = 0) {
+  const pad = ' '.repeat(ind);
+  if (Array.isArray(v)) return v.map((x) => (x && typeof x === 'object' ? `${pad}- ${toYaml(x, ind + 2).trimStart()}` : `${pad}- ${x}`)).join('\n');
+  if (v && typeof v === 'object') return Object.entries(v).map(([k, x]) => (x && typeof x === 'object' ? `${pad}${k}:\n${toYaml(x, ind + 2)}` : `${pad}${k}: ${x}`)).join('\n');
+  return `${pad}${v}`;
+}
+function scoped(items, kind) { // honour -n=<ns> / --all-namespaces
+  const nsArg = args.find((a) => a.startsWith('-n='));
+  const ns = nsArg ? nsArg.slice(3) : flag('-n');
+  if (!ns || args.includes('--all-namespaces')) return items;
+  return items.filter((o) => o.metadata.namespace === ns);
+}
+const kindKey = (k) => ({ pod: 'pods', po: 'pods', deployment: 'deployments', secret: 'secrets', service: 'services', node: 'nodes', namespace: 'namespaces' }[k] || k);
+const W = world();
+
+/* ------------------------------------------------------------------ commands ------------- */
+const cmd = args[0] === '--context' ? args[2] : args[0]; // exec / logs put `--context <name>` first
+
+if (cmd === 'get') {
+  const kind = kindKey(args[1]);
+  if (kind === 'crd') { // custom-columns: ID GROUP KIND PLURAL SCOPE CREATED
+    const rows = [...(NO_GATEWAY_CRDS.has(ctx) ? [] : GATEWAY_CRDS), ...OTHER_CRDS];
+    return out(rows.map((r) => [...r, ago(3000)].join(' ')).join('\n') + '\n');
+  }
+  if (kind === 'namespaces' && args.some((a) => a.startsWith('jsonpath'))) return out(NAMESPACES.join(' '));
+  if (NO_GATEWAY_CRDS.has(ctx) && kind.includes('gateway')) die(`error: the server doesn't have a resource type "${kind}"`);
+  const name = args[2] && !args[2].startsWith('-') ? args[2] : null;
+  const all = W[kind] || [];
+  const nsArg = args.find((a) => a.startsWith('-n=')) ? args.find((a) => a.startsWith('-n=')).slice(3) : flag('-n');
+  const items = name ? all.filter((o) => o.metadata.name === name && (!nsArg || o.metadata.namespace === nsArg)) : scoped(all, kind);
+  if (name && !items.length) die(`Error from server (NotFound): ${kind} "${name}" not found`);
+  const fmt = flag('-o');
+  if (fmt === 'yaml') return out(toYaml(items[0]) + '\n');
+  return out(JSON.stringify(name ? items[0] : { apiVersion: 'v1', kind: 'List', items }));
+}
+
+if (cmd === 'describe') {
+  const o = (W[kindKey(args[1])] || []).find((x) => x.metadata.name === args[2]) || { metadata: { name: args[2] } };
+  const lines = [`Name:                   ${o.metadata.name}`, `Namespace:              ${o.metadata.namespace || ''}`, `Labels:                 app=${o.metadata.name}`];
+  for (let i = 1; i <= 120; i++) lines.push(`Detail line ${String(i).padStart(3, '0')}:          value-${i} (generated for tests)`);
+  lines.push('Events:  <none>');
+  return out(lines.join('\n') + '\n');
+}
+
+if (cmd === 'top') {
+  if (args[1] === 'nodes') return out('ip-10-0-1-10.ec2.internal 420m 10% 3100Mi 20%\n');
+  const all = args.includes('--all-namespaces');
+  return out(scoped(W.pods).map((p) => `${all ? p.metadata.namespace + ' ' : ''}${p.metadata.name} ${20 + (p.metadata.name.length * 3) % 400}m ${60 + (p.metadata.name.length * 7) % 900}Mi`).join('\n') + '\n');
+}
+
+if (cmd === 'logs') {
+  const follow = args.includes('-f');
+  const ts = (n) => new Date(NOW - (300 - n) * 1000).toISOString().replace('Z', '000Z');
+  for (let i = 1; i <= 200; i++) out(`${ts(i)} ${i % 37 === 0 ? 'ERROR payment declined' : i % 19 === 0 ? 'WARN slow upstream' : 'INFO handled request ' + i}\n`);
+  if (!follow) return;
+  let n = 200; setInterval(() => out(`${new Date().toISOString().replace('Z', '000Z')} INFO live line ${++n}\n`), 400);
+  return; // keep running until killed
+}
+
+if (['delete', 'rollout', 'scale'].includes(cmd)) {
+  log(args.filter((a) => a !== '--context' && a !== ctx).join(' '));
+  return out(`${args[1]} ${args[2] || ''} ${cmd === 'delete' ? 'deleted' : 'ok'}\n`);
+}
+
+if (cmd === 'exec') { // `kubectl exec -it POD -n NS -c C -- <cmd...>`: run <cmd> locally so the pty, xterm and key handling are exercised for real
+  const sep = args.indexOf('--');
+  log(`exec ${args.slice(0, sep).filter((a) => a !== '--context' && a !== ctx).join(' ')}`);
+  if (LOG) fs.appendFileSync(LOG + '.pids', process.pid + '\n');
+  const child = spawn(args[sep + 1], args.slice(sep + 2), { stdio: 'inherit', env: { ...process.env, PS1: 'fake-pod$ ' } });
+  child.on('exit', (code) => process.exit(code || 0));
+  return;
+}
+
+die(`fake kubectl: unsupported command: ${args.join(' ')}`, 2);

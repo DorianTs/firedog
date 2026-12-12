@@ -1,0 +1,30 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+const call = (ch) => (...a) => ipcRenderer.invoke(ch, ...a);
+contextBridge.exposeInMainWorld('kube', {
+  contexts: call('contexts'),
+  namespaces: call('namespaces'),
+  list: call('list'),
+  crds: call('crds'),
+  top: call('top'),
+  yaml: call('yaml'),
+  describe: call('describe'),
+  secretDecode: call('secret:decode'),
+  del: call('delete'),
+  restart: call('restart'),
+  scale: call('scale'),
+  scopeGet: call('scope:get'),
+  scopeSet: call('scope:set'),
+  logsStart: call('logs:start'),
+  logsStop: call('logs:stop'),
+  onLogs: (cb) => ipcRenderer.on('logs:data', (_e, m) => cb(m)),
+  askStart: call('ask:start'),
+  askStop: call('ask:stop'),
+  onAsk: (cb) => ipcRenderer.on('ask:data', (_e, m) => cb(m)),
+  termStart: call('term:start'),
+  termWrite: call('term:write'),
+  termResize: call('term:resize'),
+  termKill: call('term:kill'),
+  onTerm: (cb) => ipcRenderer.on('term:data', (_e, m) => cb(m)),
+  onPane: (cb) => ipcRenderer.on('pane', (_e, c) => cb(c)),
+});

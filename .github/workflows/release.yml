@@ -1,0 +1,60 @@
+name: Release
+
+# Builds the macOS app from a version tag and attaches it to the GitHub Release.
+#   - push of a v*.*.* tag
+#   - called by release-please.yml right after it creates a release
+#   - run by hand (Actions -> Release -> Run workflow) to rebuild/attach assets for an existing tag
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build and attach, e.g. v0.1.0'
+        required: true
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: macos-14
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: The tag must match package.json
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          [ "v$VERSION" = "$TAG" ] || { echo "tag $TAG does not match package.json version $VERSION" >&2; exit 1; }
+      - run: npm run lint
+      - run: npm test
+      - run: npm run dist
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/release/*
+      - name: Create or update the GitHub Release
+        run: |
+          node scripts/release-notes.js "$TAG" > release-notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/release/* --clobber
+          elif [ -s release-notes.md ]; then
+            gh release create "$TAG" dist/release/* --verify-tag --title "Firedog ${TAG#v}" --notes-file release-notes.md
+          else
+            gh release create "$TAG" dist/release/* --verify-tag --title "Firedog ${TAG#v}" --generate-notes
+          fi

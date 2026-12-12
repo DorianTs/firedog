@@ -1,0 +1,15 @@
+#!/usr/bin/env node
+'use strict';
+/* Fake `claude` CLI for Firedog's tests: reads the prompt on stdin, records it, and streams a canned answer in the stream-json format. */
+const fs = require('fs');
+let prompt = '';
+process.stdin.on('data', (d) => (prompt += d));
+process.stdin.on('end', () => {
+  if (process.env.FIREDOG_FAKE_LOG) fs.appendFileSync(process.env.FIREDOG_FAKE_LOG + '.claude', JSON.stringify({ args: process.argv.slice(2), prompt }) + '\n');
+  const ev = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+  ev({ type: 'system', subtype: 'init', tools: [] });
+  for (const t of ['This container ', 'was killed because it ran out of memory. ', 'Try:\n\n```\nkubectl describe pod x\n```\n']) {
+    ev({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: t } } });
+  }
+  ev({ type: 'result', is_error: false, result: 'done' });
+});

@@ -1,0 +1,39 @@
+# dependencies & build output
+node_modules/
+dist/
+out/
+*.dmg
+*.zip
+*.tgz
+
+# test output
+test-results/
+coverage/
+*.log
+
+# secrets and local config (never commit these)
+.env
+.env.*
+*.pem
+*.p12
+*.key
+*.p8
+*.mobileprovision
+kubeconfig
+*.kubeconfig
+.kube/
+secrets.*
+credentials.*
+
+# editors, OS, tooling
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
+.npm/
+.eslintcache
+
+# local agent settings (CLAUDE.md is shared and stays tracked)
+.claude/settings.local.json
+.claude/*.local.*

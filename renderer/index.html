@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Firedog</title>
+<link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="rail">
+    <div class="brand"><img class="logo" src="firedog.png" alt=""><b>Firedog</b></div>
+    <div class="rail-h">Clusters <small id="railTarget"></small></div>
+    <input id="ctxFilter" placeholder="Find context…" spellcheck="false">
+    <div id="ctxList"></div>
+    <div id="ctxLegend" title="Colour comes from the cluster name. Production: a name ending in a region (payments-east-1) or containing prod. Staging: contains staging. Dev: contains dev, or minikube."><span><i class="lg prod"></i>production</span><span><i class="lg stg"></i>staging</span><span><i class="lg dev"></i>dev</span><span><i class="lg misc"></i>other</span></div>
+  </aside>
+
+  <main id="main">
+    <header id="top">
+      <button id="newPane" title="New pane beside (⌘D)">▥ Beside</button><button id="newPaneBelow" title="New pane below (⇧⌘D)">▤ Below</button><button id="linkBtn" title="Link all panes so a resource jump applies to every pane (⇧⌘A)">⛓ Link panes</button>
+      <span id="cmdTarget" class="chip" title="The command bar acts on this pane"></span>
+      <div class="cmdwrap">
+        <input id="cmd" placeholder=":  jump to a resource or :ctx   /  filter   ?  help" spellcheck="false" autocomplete="off">
+        <div id="cmdHints" hidden></div>
+      </div>
+    </header>
+
+    <div id="panes"></div>
+
+    <footer id="hints">
+      <span><kbd>:</kbd> jump</span><span><kbd>:ctx</kbd> cluster</span><span><kbd>/</kbd> filter · find in view</span><span><kbd>↑↓</kbd>/<kbd>j k</kbd> move</span>
+      <span><kbd>↵</kbd>/<kbd>→</kbd> open pane</span><span><kbd>←</kbd> close pane</span><span><kbd>d</kbd> describe</span><span><kbd>c</kbd> containers</span><span><kbd>s</kbd> shell</span><span><kbd>x</kbd> decode secret</span><span><kbd>gg</kbd>/<kbd>G</kbd> top/bottom</span><span><kbd>l</kbd> logs</span><span><kbd>a</kbd> ask Claude</span>
+      <span><kbd>⌘D</kbd> pane beside</span><span><kbd>⇧⌘D</kbd> below</span><span><kbd>⇧⌘A</kbd> link panes</span><span><kbd>⌘W</kbd> close</span><span><kbd>⌘[</kbd><kbd>⌘]</kbd> switch</span><span><kbd>?</kbd> help</span>
+    </footer>
+  </main>
+</div>
+
+<div id="dropZone" hidden></div>
+<div id="askBtn" hidden>✦ Ask Claude</div>
+<div id="ask" hidden>
+  <div class="ask-h"><b>✦ Ask Claude</b><span id="askCtx" class="muted"></span><button id="askClose" title="Close (Esc)">✕</button></div>
+  <div class="ask-sel-wrap"><div class="ask-label">Marked text <span id="askNote" class="muted"></span></div><pre id="askSel"></pre></div>
+  <div class="ask-quick">
+    <button data-q="Explain this in plain terms.">Explain</button>
+    <button data-q="What looks wrong or unusual here, and what is the likely cause?">What's wrong?</button>
+    <button data-q="How do I fix this? Give concrete kubectl commands or manifest changes.">How to fix</button>
+  </div>
+  <div class="ask-in"><textarea id="askQ" rows="2" placeholder="Ask about the marked text…  (Enter to send)" spellcheck="false"></textarea><button id="askGo" class="primary">Ask</button></div>
+  <div id="askOut" class="ask-out"></div>
+  <div class="ask-f muted"><span>Marked text is sent to Claude through your local Claude Code login. No tools, no cluster access.</span><button id="askCopy" hidden>Copy</button></div>
+</div>
+<div id="toast" hidden></div>
+<div id="modal" hidden><div class="card" id="modalCard"></div></div>
+<script src="../node_modules/@xterm/xterm/lib/xterm.js"></script>
+<script src="../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
