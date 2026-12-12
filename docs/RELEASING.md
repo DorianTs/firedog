@@ -32,6 +32,7 @@ Everything merged to `master` since the previous release, grouped under **Featur
 ## Releasing manually (rare)
 
 * **Re-build the assets of an existing release**: Actions → *Release* → *Run workflow* → enter the tag, e.g. `v0.1.0`.
+* **Test the release pipeline without publishing** (for example after bumping an action): Actions → *Release* → *Run workflow* → enter an existing tag and tick **dry_run**. It runs the tests, builds the DMG and attests it, then stops; the built files are attached to the run for 3 days and the GitHub Release is not touched.
 * **Force a particular version**: add a commit with the footer `Release-As: 0.3.0`.
 * **Emergency without the bot**: bump `package.json` + `CHANGELOG.md` in a PR, merge, then `git tag v0.3.0 && git push origin v0.3.0`. The *Release* workflow builds it. The tag must match `package.json`, or the workflow refuses.
 

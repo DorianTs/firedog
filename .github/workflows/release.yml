@@ -3,7 +3,8 @@ name: Release
 # Builds the macOS app from a version tag and attaches it to the GitHub Release.
 #   - push of a v*.*.* tag
 #   - called by release-please.yml right after it creates a release
-#   - run by hand (Actions -> Release -> Run workflow) to rebuild/attach assets for an existing tag
+#   - run by hand (Actions -> Release -> Run workflow) to rebuild/attach assets for an existing tag;
+#     tick "dry_run" to test the whole pipeline (tests, build, attestation) without publishing anything
 on:
   push:
     tags: ['v*.*.*']
@@ -12,6 +13,10 @@ on:
       tag:
         description: 'Existing tag to build and attach, e.g. v0.1.0'
         required: true
+      dry_run:
+        description: 'Build, test and attest, but do NOT touch the GitHub Release (use this to test the pipeline)'
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       tag:
@@ -48,7 +53,15 @@ jobs:
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/release/*
+      - name: Keep the built files (dry run)
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-dry-run
+          path: dist/release/*
+          retention-days: 3
       - name: Create or update the GitHub Release
+        if: ${{ !inputs.dry_run }}
         run: |
           node scripts/release-notes.js "$TAG" > release-notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
