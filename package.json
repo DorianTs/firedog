@@ -10,7 +10,10 @@
     "test": "node test/e2e/run.js",
     "package": "sh scripts/package-mac.sh",
     "dist": "sh scripts/package-mac.sh && sh scripts/make-dmg.sh",
-    "screenshots": "node scripts/screenshots.js"
+    "screenshots": "node scripts/screenshots.js",
+    "dev": "FIREDOG_PROFILE=dev electron .",
+    "try": "sh scripts/try.sh",
+    "snap": "node scripts/snap.js"
   },
   "license": "MIT",
   "devDependencies": {

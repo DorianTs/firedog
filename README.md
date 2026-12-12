@@ -104,10 +104,12 @@ Requires macOS on Apple Silicon, Node.js 20+ and `kubectl`.
 git clone https://github.com/DorianTs/firedog.git
 cd firedog
 npm install
-npm start             # run in development
+npm run dev           # run from source (isolated settings, uses your real kubeconfig)
+npm run try           # build the .app and run it from dist/ without installing
 npm test              # end-to-end tests against a fake cluster (no real cluster needed)
+npm run snap          # render a screen to a PNG from fake data, no window (see CONTRIBUTING.md)
 npm run dist          # builds dist/release/Firedog-<version>-arm64.dmg
-./build.sh            # builds and installs /Applications/Firedog.app
+./build.sh --yes      # builds and INSTALLS over /Applications/Firedog.app
 ```
 
 ## Contributing

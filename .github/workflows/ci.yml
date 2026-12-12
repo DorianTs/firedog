@@ -84,6 +84,15 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npm test # real app + fake kubectl / claude: no cluster needed
+      - name: Render a snapshot of the app (reviewers can download it from the run)
+        run: |
+          npm run snap -- --kind=pods --keys=Enter,ArrowDown --out="$RUNNER_TEMP/ui-snapshot.png"
+          test "$(stat -f%z "$RUNNER_TEMP/ui-snapshot.png")" -gt 100000 # a blank render would be tiny
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-snapshot
+          path: ${{ runner.temp }}/ui-snapshot.png
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
