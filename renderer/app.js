@@ -167,16 +167,40 @@ const KINDS = [
   /* ---- generic CRD browser ---- */
   { id: 'customresourcedefinitions', label: 'CRDs', ic: '◇', group: 'Custom', alias: ['crd', 'crds', 'customresourcedefinition', 'customresourcedefinitions'], cluster: true, isCrdList: true, cols: [NAME_COL,
     { h: 'Group', v: (o) => o.spec?.group }, { h: 'Kind', v: (o) => o.spec?.names?.kind }, { h: 'Scope', v: (o) => o.spec?.scope }, AGE_COL] },
+
+  /* ---- every resource type the cluster serves (discovery) ---- */
+  { id: 'apiresources', label: 'API resources', ic: '❖', group: 'Cluster', alias: ['api', 'apis', 'apiresources', 'api-resources', 'aliases'], cluster: true, isApiList: true, cols: [NAME_COL,
+    { h: 'Kind', v: (o) => o.spec?.kind }, { h: 'Group', v: (o) => o.spec?.group || 'core' }, { h: 'Version', v: (o) => o.spec?.version },
+    { h: 'Scope', v: (o) => (o.spec?.namespaced ? 'Namespaced' : 'Cluster') }, { h: 'Short names', v: (o) => (o.spec?.short || []).join(', ') },
+    { h: 'Verbs', v: (o) => (o.spec?.verbs || []).join(',') }, { h: 'View', v: (o) => o.spec?.view }] },
 ];
+
+// Types that may hold credential-like content under a name other than "secrets": Firedog shows their YAML redacted and never offers it to Claude. Keep in sync with main.js.
+const SENSITIVE_KIND = /secret|credential|token|password/i;
+// Deleting these can take down a whole cluster: Firedog asks to type the name (on every environment, not only production).
+const CRITICAL_KINDS = new Set(['namespaces', 'nodes', 'customresourcedefinitions', 'mutatingwebhookconfigurations', 'validatingwebhookconfigurations', 'apiservices',
+  'clusterroles', 'clusterrolebindings', 'persistentvolumes', 'storageclasses', 'priorityclasses']);
+const isCritical = (id) => CRITICAL_KINDS.has(String(id).split('.')[0]);
 const KIND = Object.fromEntries(KINDS.map((k) => [k.id, k]));
 const DYN = {}; // CRDs discovered on clusters that have no built-in definition
 
 function registerDyn(row) {
   if (KIND[row.id]) return KIND[row.id];
-  const cluster = row.scope === 'Cluster';
+  if (DYN[row.id]?.api) return DYN[row.id]; // discovery knows more (short names, verbs) than the CRD list
+  const cluster = row.scope === 'Cluster', prev = DYN[row.id];
   return (DYN[row.id] = {
-    id: row.id, label: row.kind || row.id.split('.')[0], ic: '◇', group: 'Custom', dynamic: true, cluster,
-    alias: [row.plural, (row.kind || '').toLowerCase(), row.id].filter(Boolean), cols: cluster ? [NAME_COL, AGE_COL] : [NS_COL, NAME_COL, AGE_COL],
+    id: row.id, label: row.kind || row.id.split('.')[0], ic: '◇', group: 'Custom', dynamic: true, cluster, sensitive: SENSITIVE_KIND.test(row.id),
+    alias: [row.plural, (row.kind || '').toLowerCase(), row.id].filter(Boolean), cols: prev?.colsLoaded ? prev.cols : cluster ? [NAME_COL, AGE_COL] : [NS_COL, NAME_COL, AGE_COL], colsLoaded: !!prev?.colsLoaded,
+  });
+}
+// A type found by API discovery that has no hand-written view: generic columns (plus the CRD's own printer columns, see loadCols).
+function registerApi(row) {
+  if (KIND[row.id]) return KIND[row.id];
+  const cluster = !row.namespaced, prev = DYN[row.id];
+  return (DYN[row.id] = {
+    id: row.id, label: row.kind, ic: '◇', group: 'API', dynamic: true, api: true, apiGroup: row.group, cluster, sensitive: !!row.sensitive, verbs: row.verbs,
+    alias: [...new Set([row.plural, ...(row.short || []), row.kind.toLowerCase(), row.id])],
+    cols: prev?.colsLoaded ? prev.cols : cluster ? [NAME_COL, AGE_COL] : [NS_COL, NAME_COL, AGE_COL], colsLoaded: !!prev?.colsLoaded,
   });
 }
 function kindOf(id) {
@@ -187,7 +211,7 @@ function kindOf(id) {
    global state
    ===================================================================== */
 const MAX_PANES = 8;
-const APP = { contexts: [], panes: [], active: 0, nsList: {}, crds: {}, nsByCtx: {}, paneSeq: 0, logSeq: 0, askSeq: 0, termSeq: 0, usage: {}, ctxOrder: null, gAt: 0, linked: false };
+const APP = { contexts: [], panes: [], active: 0, nsList: {}, crds: {}, api: {}, nsByCtx: {}, paneSeq: 0, logSeq: 0, askSeq: 0, termSeq: 0, usage: {}, ctxOrder: null, gAt: 0, linked: false };
 const activePane = () => APP.panes[APP.active];
 // Naming convention: "<name>-<region>" (payments-east-1) is production; "staging" / "dev" in the name mark those environments.
 const REGION_SUFFIX = /-(east|west|north|south|central|northeast|northwest|southeast|southwest)-\d+$/i;
@@ -210,13 +234,24 @@ function saveScope() {
 function toast(msg, bad) { const t = $('#toast'); t.textContent = msg; t.className = bad ? 'bad' : ''; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), bad ? 6000 : 2800); }
 let modalCancel = null;
 function modal(html, wire, onCancel) { modalCancel = onCancel || null; $('#modalCard').innerHTML = html; $('#modal').hidden = false; wire && wire($('#modalCard')); }
-const closeModal = (cancelled) => { $('#modal').hidden = true; const cb = modalCancel; modalCancel = null; if (cancelled && cb) cb(); };
+const closeModal = (cancelled) => { const ae = document.activeElement; if (ae && $('#modal').contains(ae)) ae.blur(); /* a focused box in a hidden dialog would swallow the next keys */ $('#modal').hidden = true; const cb = modalCancel; modalCancel = null; if (cancelled && cb) cb(); };
 const confirmBox = (title, text, okLabel) => new Promise((res) => {
   modal(`<h3>${esc(title)}</h3><p>${esc(text)}</p><div class="row"><button id="mNo">Cancel</button><button id="mYes" class="primary">${esc(okLabel || 'Confirm')}</button></div>`, (c) => {
     c.querySelector('#mNo').onclick = () => { closeModal(); res(false); };
     c.querySelector('#mYes').onclick = () => { closeModal(); res(true); };
     c.querySelector('#mNo').focus(); // safe default: Enter alone never confirms; ← → pick, Enter chooses
   }, () => res(false)); // Esc / click outside = cancel
+});
+// Like confirmBox, but the button only works once the exact name is typed (for cluster-critical deletes). Focus goes to the box: Enter with anything else typed does nothing.
+const typeBox = (title, text, expected, okLabel) => new Promise((res) => {
+  modal(`<h3>${esc(title)}</h3><p>${esc(text)}</p><p>Type <b>${esc(expected)}</b> to confirm:</p><input id="mTyped" style="width:100%" autocomplete="off" spellcheck="false"><div class="row"><button id="mNo">Cancel</button><button id="mYes" class="primary" disabled>${esc(okLabel || 'Confirm')}</button></div>`, (c) => {
+    const inp = c.querySelector('#mTyped'), yes = c.querySelector('#mYes');
+    inp.oninput = () => { yes.disabled = inp.value !== expected; };
+    inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); if (!yes.disabled) yes.click(); } };
+    c.querySelector('#mNo').onclick = () => { closeModal(); res(false); };
+    yes.onclick = () => { closeModal(); res(true); };
+    inp.focus();
+  }, () => res(false));
 });
 function modalKey(e) { // keyboard inside any dialog
   const card = $('#modalCard'), ae = document.activeElement, btns = [...card.querySelectorAll('button')];
@@ -247,16 +282,80 @@ async function ensureCrds(ctx, force) {
     r.data.forEach(registerDyn);
     APP.crds[ctx] = { rows: r.data, ids: new Set(r.data.map((x) => x.id)), ts: Date.now() };
     renderRail();
-    APP.panes.filter((p) => p.ctx === ctx).forEach((p) => { p.renderHead(); p.render(true); });
+    APP.panes.filter((p) => p.ctx === ctx).forEach((p) => { p.renderHead(); p.render(true); loadCols(ctx, p.kind); });
     return r.data;
   })().finally(() => crdLoads.delete(ctx));
   crdLoads.set(ctx, load);
   return load;
 }
+/* ---- API discovery (per cluster, cached): every resource type the cluster serves ---- */
+const apiLoads = new Map();
+function claimRows(rows) { // discovered id -> id of the hand-written view that shows it (the generic view only covers the rest)
+  const claim = new Map();
+  rows.forEach((r) => { if (KIND[r.id]) claim.set(r.id, r.id); });
+  for (const k of KINDS) { // hand-written ids are plain plurals (deployments, ingresses): the core type wins, else the first group that serves it
+    if (k.id.includes('.') || k.isApiList) continue;
+    const c = rows.filter((r) => r.plural === k.id), pick = c.find((r) => !r.group) || c[0];
+    if (pick && !claim.has(pick.id)) claim.set(pick.id, k.id);
+  }
+  return claim;
+}
+async function ensureApi(ctx, force) {
+  const c = APP.api[ctx];
+  if (apiLoads.has(ctx)) return apiLoads.get(ctx);
+  if (c && !force && Date.now() - c.ts < 600000) return c.rows;
+  const load = (async () => {
+    const r = await kube.resources(ctx, !!force);
+    if (!r.ok) { APP.api[ctx] = { rows: null, error: r.error, ts: Date.now() - 580000 }; return null; } // retry in ~20s
+    const claim = claimRows(r.data);
+    r.data.forEach((x) => { if (!claim.has(x.id)) registerApi(x); });
+    APP.api[ctx] = { rows: r.data, claim, avail: new Set([...r.data.map((x) => x.id), ...claim.values()]), ts: Date.now() };
+    APP.panes.filter((p) => p.ctx === ctx).forEach((p) => { p.renderHead(); p.render(true); loadCols(ctx, p.kind); });
+    return r.data;
+  })().finally(() => apiLoads.delete(ctx));
+  apiLoads.set(ctx, load);
+  return load;
+}
 function isAvail(ctx, id) {
+  const a = APP.api[ctx]?.avail;
+  if (id === 'apiresources') return true;
+  if (a) return a.has(id);
   if (!id.includes('.')) return true;
   const ids = APP.crds[ctx]?.ids;
   return !ids || ids.has(id);
+}
+
+/* ---- extra columns of a custom resource: the CRD's additionalPrinterColumns (simple JSONPaths only, checked in main.js) ---- */
+function jp(o, path) {
+  const toks = [...path.matchAll(/\.([A-Za-z0-9_-]+)|\['([^']+)'\]|\[(\d+)\]|\[\?\(@\.([A-Za-z0-9_.-]+)=="([^"]*)"\)\]/g)];
+  if (toks.map((t) => t[0]).join('') !== path) return '';
+  const get = (x, dotted) => dotted.split('.').reduce((a, k2) => (a == null ? a : a[k2]), x);
+  let v = o;
+  for (const t of toks) {
+    if (v == null) return '';
+    if (t[1] !== undefined) v = v[t[1]]; else if (t[2] !== undefined) v = v[t[2]]; else if (t[3] !== undefined) v = v[+t[3]];
+    else v = Array.isArray(v) ? v.find((x) => String(get(x, t[4])) === t[5]) : undefined;
+  }
+  return v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+}
+const STATUSY = /^(ready|status|synced|healthy|available|approved|valid|accepted|programmed|established)$/i;
+function crdCol(c) {
+  const col = { h: c.name, sort: (o) => jp(o, c.jsonPath) };
+  if (c.type === 'date') col.v = (o) => age(jp(o, c.jsonPath));
+  else if (STATUSY.test(c.name)) { col.html = true; col.v = (o) => { const v = jp(o, c.jsonPath); return v === 'True' ? pill(v, 'ok') : v === 'False' ? pill(v, 'bad') : esc(v); }; }
+  else col.v = (o) => jp(o, c.jsonPath);
+  return col;
+}
+async function loadCols(ctx, kind) {
+  const k = DYN[kind];
+  if (!k || k.colsLoaded || k.colsBusy || !kind.includes('.') || !APP.crds[ctx]?.ids?.has(kind)) return; // only custom resources have a CRD to ask
+  k.colsBusy = true;
+  const r = await kube.crdcols(ctx, kind);
+  k.colsBusy = false;
+  if (!r.ok) return; // keep the basic columns; the next refresh tries again
+  k.colsLoaded = true;
+  if (r.data.length) k.cols = [...(k.cluster ? [] : [NS_COL]), NAME_COL, ...r.data.map(crdCol), AGE_COL];
+  APP.panes.filter((p) => p.kind === kind).forEach((p) => p.render(true));
 }
 
 /* =====================================================================
@@ -383,7 +482,7 @@ class Pane {
     if (!this.ctx) return;
     const ctx = this.ctx;
     this.refresh(true); this.refreshTop();
-    ensureCrds(ctx);
+    ensureCrds(ctx); ensureApi(ctx);
     let list = APP.nsList[ctx];
     if (!list) { const r = await kube.namespaces(ctx); list = r.ok ? r.data : null; if (list) APP.nsList[ctx] = list; }
     if (this.ctx !== ctx) return;
@@ -414,14 +513,15 @@ class Pane {
     const o = this.cur(); if (!o) return;
     if (this.kind === 'namespaces') { this.ns = m(o).name; this.setKind('pods'); toast(`Namespace: ${this.ns}`); }
     else if (this.k.isCrdList) { const kd = registerDyn({ id: m(o).name, plural: o.spec.names.plural, group: o.spec.group, kind: o.spec.names.kind, scope: o.spec.scope }); this.setKind(kd.id); }
+    else if (this.k.isApiList) { const id = APP.api[this.ctx]?.claim?.get(o.spec.id) || o.spec.id; kindOf(id); this.setKind(id); } // the hand-written view when there is one
     else this.openAndFocus(this.defaultTab());
   }
-  defaultTab() { return this.kind === 'pods' ? 'containers' : 'describe'; } // first thing you see on Enter / click
+  defaultTab() { return this.kind === 'pods' ? 'containers' : this.k.sensitive ? 'yaml' : 'describe'; } // first thing you see on Enter / click
 
   /* ---- data ---- */
   async refresh(initial) {
     if (!this.ctx) return;
-    if (!initial && this.k.isCrdList) return; // CRD list is heavy: only on demand
+    if (!initial && (this.k.isCrdList || this.k.isApiList)) return; // these lists are heavy: only on demand
     const { ctx, ns, kind } = this, sig = `${ctx}|${ns}|${kind}`;
     // Polling must never pile up: one request per scope at a time, and slow views (e.g. 4000 pods) poll less often.
     if (!initial && (this.inflight === sig || Date.now() < (this.nextPoll || 0))) return;
@@ -432,7 +532,11 @@ class Pane {
     if (this.k.isCrdList) {
       const rows = await ensureCrds(ctx, true);
       r = rows ? { ok: true, data: rows.map((x) => ({ metadata: { name: x.id, creationTimestamp: x.created }, spec: { group: x.group, scope: x.scope, names: { kind: x.kind, plural: x.plural } } })) } : { ok: false, error: 'Could not load CRDs from this cluster' };
+    } else if (this.k.isApiList) {
+      const rows = await ensureApi(ctx, true), claim = APP.api[ctx]?.claim || new Map();
+      r = rows ? { ok: true, data: rows.map((x) => ({ metadata: { name: x.id }, spec: { ...x, view: claim.has(x.id) ? 'custom view' : 'generic' } })) } : { ok: false, error: APP.api[ctx]?.error || 'Could not read the API resources of this cluster' };
     } else r = await kube.list(ctx, ns, kind, !!this.k.cluster);
+    if (initial) loadCols(ctx, kind);
     if (this.inflight === sig) this.inflight = null;
     this.nextPoll = Date.now() + Math.max(3000, (Date.now() - t0) * 2);
     if (sig !== `${this.ctx}|${this.ns}|${this.kind}`) return; // scope changed while this request was running
@@ -562,7 +666,8 @@ class Pane {
   canFind() { return !!this.drawer && ['yaml', 'describe', 'logs', 'decoded'].includes(this.drawer.tab); }
   showView(v) { this.$('.dbody').hidden = v !== 'text'; this.$('.dcont').hidden = v !== 'cont'; this.$('.dterm').hidden = v !== 'term'; }
   openDrawer(tab) {
-    const o = this.cur(); if (!o) return;
+    const o = this.cur(); if (!o || this.k.isApiList) return; // the type list is for opening types (Enter), there is nothing to describe
+    if (this.k.sensitive && tab === 'describe') tab = 'yaml'; // describe can print the contents of secret-like types
     const isPod = this.kind === 'pods';
     if (['logs', 'containers', 'shell'].includes(tab) && !isPod) return toast(`${tab} is available on pods`);
     if (tab === 'decoded' && this.kind !== 'secrets') return toast('x decodes secrets: open the Secrets view with :secret');
@@ -577,14 +682,14 @@ class Pane {
     if (!wasOpen) this.render();
     this.$('.dtitle').textContent = name;
     this.$('.dsub').textContent = `${k.label}${ns ? ' · ' + ns : ''} · ${this.ctx}`;
-    const tabs = isPod ? ['containers', 'describe', 'yaml', 'logs', 'shell'] : this.kind === 'secrets' ? ['describe', 'yaml', 'decoded'] : ['describe', 'yaml'];
+    const tabs = isPod ? ['containers', 'describe', 'yaml', 'logs', 'shell'] : this.kind === 'secrets' ? ['describe', 'yaml', 'decoded'] : this.k.sensitive ? ['yaml'] : ['describe', 'yaml'];
     this.$('.dtabs').innerHTML = tabs.map((t) => `<button data-t="${t}" class="${t === tab ? 'on' : ''}">${t}</button>`).join('');
     this.$('.dtools').innerHTML = '';
     if (!this.canFind()) this.find.open = false;
     if (tab === 'shell') this.setDrawerFocus(false); // the terminal takes the keyboard itself
     this.syncFindBar();
     this.showView(tab === 'containers' ? 'cont' : tab === 'shell' ? 'term' : 'text');
-    const bd = this.$('.dbody'); if (tab === 'decoded') bd.setAttribute('data-secret', '1'); else bd.removeAttribute('data-secret');
+    const bd = this.$('.dbody'); if (tab === 'decoded' || this.k.sensitive) bd.setAttribute('data-secret', '1'); else bd.removeAttribute('data-secret'); // secret-like types stay out of Ask Claude too
     if (tab !== 'decoded') this.decoded = null; // decoded values never outlive their view
     if (tab === 'containers') return this.renderContainers();
     if (tab === 'shell') return this.openShell();
@@ -895,8 +1000,14 @@ class Pane {
   /* ---- actions ---- */
   prodNote() { return envOf(this.ctx) === 'prod' ? '\n\n⚠ PRODUCTION cluster' : ''; }
   async doDelete() {
-    const o = this.cur(); if (!o) return; const name = m(o).name, ns = m(o).namespace;
-    if (!(await confirmBox(`Delete ${this.k.label.replace(/s$/, '')}?`, `${name}${ns ? ' in ' + ns : ''}\non ${this.ctx}${this.prodNote()}`, 'Delete'))) return;
+    const o = this.cur(); if (!o) return;
+    if (this.k.isApiList) return toast('This list is read-only: press Enter to open a type');
+    const name = m(o).name, ns = m(o).namespace, what = `${name}${ns ? ' in ' + ns : ''}\non ${this.ctx}${this.prodNote()}`;
+    if (this.k.verbs && !this.k.verbs.includes('delete')) return toast(`${this.k.label} objects cannot be deleted`, true);
+    const ok = isCritical(this.kind)
+      ? await typeBox(`Delete ${this.k.label.replace(/s$/, '')}?`, `${what}\n\n⚠ Cluster-critical type: deleting it can break the whole cluster.`, name, 'Delete')
+      : await confirmBox(`Delete ${this.k.label.replace(/s$/, '')}?`, what, 'Delete');
+    if (!ok) return;
     const r = await kube.del(this.ctx, ns, this.kind, name);
     toast(r.ok ? r.data.trim() : r.error, !r.ok); this.refresh(false);
   }
@@ -1148,8 +1259,9 @@ let hintSel = 0, hintList = [];
 const cmdMode = () => (cmd.value.startsWith(':') ? 'cmd' : cmd.value.startsWith('/') ? 'filter' : '');
 function openBar(prefix) { cmd.value = prefix; cmd.focus(); cmd.className = prefix === ':' ? 'mode-cmd' : 'mode-filter'; hintSel = 0; updHints(); }
 function paletteKinds(ctx) {
-  const out = KINDS.filter((k) => isAvail(ctx, k.id));
-  (APP.crds[ctx]?.rows || []).forEach((r) => { if (!KIND[r.id]) out.push(kindOf(r.id)); });
+  const out = KINDS.filter((k) => isAvail(ctx, k.id)), seen = new Set(out.map((k) => k.id)), a = APP.api[ctx];
+  (a?.rows || []).forEach((r) => { if (!a.claim.has(r.id) && !seen.has(r.id)) { seen.add(r.id); out.push(kindOf(r.id)); } }); // every other type the cluster serves
+  (APP.crds[ctx]?.rows || []).forEach((r) => { if (!KIND[r.id] && !seen.has(r.id)) { seen.add(r.id); out.push(kindOf(r.id)); } });
   return out;
 }
 function updHints() {
@@ -1175,8 +1287,10 @@ function updHints() {
       if (label.startsWith(q)) return 2;
       return -1;
     };
-    hintList = paletteKinds(p.ctx).map((k, i) => ({ k, i, r: rank(k) })).filter((x) => x.r >= 0).sort((a, b) => a.r - b.r || a.i - b.i).slice(0, 30)
-      .map(({ k }) => ({ label: `${k.alias[0]}  ${k.label}${k.group === 'Gateway API' || k.group === 'Envoy Gateway' ? '  · ' + k.group : ''}${APP.linked && APP.panes.length > 1 ? '   → all panes' : ''}`, run: () => jumpKind(p, k.id) }));
+    const ranked = paletteKinds(p.ctx).map((k, i) => ({ k, i, r: rank(k) })).filter((x) => x.r >= 0), exact = ranked.some((x) => x.r === 0);
+    // an exact alias (:po) is the answer: the many discovered types that merely start with it (poddisruptionbudgets …) would only be noise
+    hintList = ranked.filter((x) => !(exact && x.k.dynamic && x.r > 0)).sort((a, b) => a.r - b.r || a.i - b.i).slice(0, 30)
+      .map(({ k }) => ({ label: `${k.alias[0]}  ${k.label}${k.group === 'Gateway API' || k.group === 'Envoy Gateway' ? '  · ' + k.group : k.api ? '  · ' + (k.apiGroup || 'core') : ''}${APP.linked && APP.panes.length > 1 ? '   → all panes' : ''}`, run: () => jumpKind(p, k.id) }));
     if (!q || 'ctx'.startsWith(q) || 'context'.startsWith(q) || /^(ctx|context)$/.test(q)) hintList.push({ label: 'context <name>   switch cluster context  (:ctx)', run: () => { cmd.value = ':context '; hintSel = 0; updHints(); }, keep: true });
     if (!q || 'ns'.startsWith(q) || 'namespace'.startsWith(q)) hintList.push({ label: 'ns <name>   switch namespace', run: () => { cmd.value = ':ns '; hintSel = 0; updHints(); }, keep: true });
   }
@@ -1215,7 +1329,7 @@ function help() {
   const S = (t) => `<tr><td colspan="2" class="sect">${t}</td></tr>`;
   const R = ([a, b]) => `<tr><td><kbd>${esc(a)}</kbd></td><td>${esc(b)}</td></tr>`;
   const rows = [
-    S('Navigate'), [':', 'jump to a resource (po, deploy, svc, httproute, btp, crd…)'], [':ctx  or  :context', 'switch cluster context for this pane'], [':ns', 'namespaces view  ·  ":ns name" switches namespace'],
+    S('Navigate'), [':', 'jump to any resource type the cluster serves (po, deploy, svc, ep, pdb, role, httproute, certificate…)'], [':api', 'browse every resource type of the cluster: Enter opens one'], [':ctx  or  :context', 'switch cluster context for this pane'], [':ns', 'namespaces view  ·  ":ns name" switches namespace'],
     ['/', 'filter rows (prefix ! to invert)'], ['↑ ↓  /  j k', 'move selection'], ['Enter', 'open (pod → containers, namespace → its pods, CRD → its resources, else describe)'], ['→  (on a resource)', 'open the side pane and step into it: ↑ ↓ scroll the document (or pick a container on pods), ← close it and go back to the list'], ['Esc', 'close / clear filters'],
     S('Inspect'), ['/  or  ⌘F', 'find inside the open YAML / describe / logs view'], ['↵  ⇧↵  ·  n  N  ·  ⌘G  ⌘⇧G', 'next / previous match'], ['d', 'describe'], ['y', 'YAML'], ['c', 'containers of the pod'], ['x', 'decode a secret (Secrets view) · values stay on screen, never sent to Claude'], ['s', 'shell into a container (pods)  ·  scale (deployments)'], ['Ctrl+D', 'in the shell: exit and return to the containers (every key goes to the shell)'], ['l', 'logs (pods)'], ['a', 'ask Claude about the marked text'], ['s', 'scale'], ['r', 'rolling restart'], ['Ctrl+D', 'delete (in the list)'],
     S('Panes'), ['⇧⌘A', 'link / unlink all panes: a resource jump (:po, :deploy …) then applies to every pane; cluster, namespace and filters stay per pane'], ['⌘D', 'new pane beside (to the right, copies the current scope)'], ['⇧⌘D', 'new pane below'], ['⌘W', 'close pane'], ['drag a pane header', 'move it: drop on an edge to split there, in the middle to swap'], ['drag a divider', 'resize panes'], ['⌘]', 'focus pane to the right'], ['⌘[', 'focus pane to the left'], ['click a tile', 'filter pods; click several to combine'], ['click the resource chip', 'same as :  (jump to a resource)'],

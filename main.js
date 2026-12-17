@@ -30,9 +30,89 @@ function check(ctx, ns, kind, name) {
   if (name != null && !NAME.test(name)) throw new Error('bad name');
 }
 
-function kubectl(args, { timeout = 30000 } = {}) {
+// ---- resource discovery: every type a cluster serves, like k9s ----
+// A type is addressed the way `kubectl get` accepts it: <plural> for core types, <plural>.<group> for the rest.
+const KIND_SYNTAX = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
+// Types that may hold credential-like content under a name other than "secrets" (SealedSecret, ExternalSecret, ...). Keep in sync with renderer/app.js.
+const SENSITIVE_KIND = /secret|credential|token|password/i;
+const sensitive = (kind) => kind === 'secrets' || SENSITIVE_KIND.test(kind);
+const DISC = new Map(); // ctx -> { types: Map<id,row> | null, ts, error? }
+const discLoads = new Map();
+const DISC_OK_MS = 600000, DISC_RETRY_MS = 20000;
+
+function parseApiResources(text) { // `kubectl api-resources -o wide`: columns are padded, so cut them at the header offsets
+  const lines = text.split('\n').filter((l) => l.trim());
+  const head = lines.shift() || '';
+  const names = ['NAME', 'SHORTNAMES', 'APIVERSION', 'NAMESPACED', 'KIND', 'VERBS', 'CATEGORIES'];
+  const at = names.map((n) => head.indexOf(n));
+  if (at[0] !== 0 || at[1] < 0 || at[2] < 0 || at[3] < 0 || at[4] < 0) throw new Error('unexpected api-resources output');
+  const cut = (line, i) => { const from = at[i]; if (from < 0) return ''; let to = line.length; for (let j = i + 1; j < at.length; j++) if (at[j] >= 0) { to = at[j]; break; } return line.slice(from, to).trim(); };
+  const types = new Map();
+  for (const line of lines) {
+    const plural = cut(line, 0), av = cut(line, 2), kind = cut(line, 4);
+    const group = av.includes('/') ? av.split('/')[0] : '', version = av.includes('/') ? av.split('/')[1] : av;
+    const id = group ? `${plural}.${group}` : plural;
+    if (!KIND_SYNTAX.test(id) || id.length > 253 || !/^[A-Za-z0-9]+$/.test(kind) || types.has(id)) continue;
+    types.set(id, {
+      id, plural, group, version, kind, namespaced: cut(line, 3) === 'true', sensitive: sensitive(id) || SENSITIVE_KIND.test(kind),
+      short: cut(line, 1).split(',').filter((x) => /^[a-z0-9-]+$/.test(x)),
+      verbs: cut(line, 5).replace(/[[\]]/g, '').split(/\s+/).filter((x) => /^[a-z]+$/.test(x)),
+    });
+  }
+  return types;
+}
+function discover(ctx, force) {
+  const c = DISC.get(ctx);
+  if (c && !force && Date.now() - c.ts < (c.types ? DISC_OK_MS : DISC_RETRY_MS)) return Promise.resolve(c);
+  if (discLoads.has(ctx)) return discLoads.get(ctx);
+  const load = (async () => {
+    try {
+      const types = parseApiResources(await kubectl(['api-resources', '--context', ctx, '--verbs=list', '-o', 'wide'], { timeout: 60000, partial: true }));
+      if (!types.size) throw new Error('the cluster reported no resource types');
+      const e = { types, ts: Date.now() }; DISC.set(ctx, e); return e;
+    } catch (err) {
+      const e = { types: c?.types || null, ts: Date.now(), error: err.message }; DISC.set(ctx, e); return e; // keep the last good answer if there was one
+    }
+  })().finally(() => discLoads.delete(ctx));
+  discLoads.set(ctx, load);
+  return load;
+}
+const typeOf = (ctx, kind) => DISC.get(ctx)?.types?.get(kind);
+const clusterScoped = (ctx, kind) => CLUSTER_KINDS.has(kind) || typeOf(ctx, kind)?.namespaced === false;
+// Hand-written kinds always pass; any other kind must be a type the cluster itself reported. If discovery is impossible
+// (no permission, old server) we fall back to the old rule: custom resources by their <plural>.<group> name.
+async function vet(ctx, kind) {
+  if (KINDS.has(kind)) return;
+  let d = await discover(ctx);
+  if (d.types && !d.types.has(kind) && Date.now() - d.ts > DISC_RETRY_MS) d = await discover(ctx, true); // maybe a CRD was installed since
+  if (d.types) { if (!d.types.has(kind)) throw new Error(`the server doesn't have a resource type "${kind}"`); return; }
+  if (!CRD_RES.test(kind)) throw new Error('bad kind');
+}
+async function checkKind(ctx, ns, kind, name) {
+  check(ctx, ns, undefined, name);
+  if (typeof kind !== 'string' || kind.length > 253 || !KIND_SYNTAX.test(kind)) throw new Error('bad kind');
+  await vet(ctx, kind);
+}
+// Hide credential-like content of secret-like types (also the last-applied annotation, which can carry the values).
+const LAST_APPLIED = 'kubectl.kubernetes.io/last-applied-configuration';
+function redact(o) {
+  const mask = (x) => (x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).map((k) => [k, '<redacted>'])) : x);
+  if (o.data) o.data = mask(o.data);
+  delete o.stringData;
+  if (o.spec?.encryptedData) o.spec.encryptedData = mask(o.spec.encryptedData);
+  if (o.metadata?.annotations?.[LAST_APPLIED]) o.metadata.annotations[LAST_APPLIED] = '<redacted>';
+  return o;
+}
+function strip(o) { // list views: the values never leave main at all
+  delete o.data; delete o.stringData;
+  if (o.spec) delete o.spec.encryptedData;
+  if (o.metadata?.annotations) delete o.metadata.annotations[LAST_APPLIED];
+}
+
+function kubectl(args, { timeout = 30000, partial = false } = {}) {
   return new Promise((resolve, reject) => {
     execFile('kubectl', args, { env: ENV, timeout, maxBuffer: 512 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err && partial && stdout && stdout.trim()) return resolve(stdout); // e.g. api-resources: some aggregated APIs down, the rest is still useful
       if (err) {
         const lines = (stderr || err.message).trim().split('\n').filter((l) => !/^[EWI]\d{4} /.test(l));
         let msg = lines.slice(-3).join('\n') || err.message;
@@ -48,7 +128,7 @@ function kubectl(args, { timeout = 30000 } = {}) {
 
 const base = (ctx, ns, kind, cluster) => {
   const a = ['--context', ctx];
-  if (!(cluster || CLUSTER_KINDS.has(kind))) a.push(ns === '_all' || !ns ? '--all-namespaces' : `-n=${ns}`);
+  if (!(cluster || clusterScoped(ctx, kind))) a.push(ns === '_all' || !ns ? '--all-namespaces' : `-n=${ns}`);
   return a;
 };
 const nsArgs = (ns) => (ns && ns !== '_all' ? [`-n=${ns}`] : []);
@@ -69,11 +149,34 @@ ipcMain.handle('contexts', wrap(async () => {
 }));
 
 ipcMain.handle('list', wrap(async (ctx, ns, kind, cluster) => {
-  check(ctx, ns, kind);
+  check(ctx, ns);
+  await checkKind(ctx, ns, kind);
   const out = await kubectl(['get', kind, ...base(ctx, ns, kind, cluster === true), '-o', 'json'], { timeout: 45000 });
   const items = JSON.parse(out).items;
-  if (kind === 'secrets') items.forEach((s) => { delete s.data; delete s.stringData; });
+  if (sensitive(kind)) items.forEach(strip);
   return items;
+}));
+
+// Every resource type the cluster serves (see "resource discovery" above).
+ipcMain.handle('resources', wrap(async (ctx, force) => {
+  check(ctx);
+  const d = await discover(ctx, force === true);
+  if (!d.types) throw new Error(d.error || 'could not read the API resources');
+  return [...d.types.values()];
+}));
+
+// Extra list columns of a custom resource, from its CRD's additionalPrinterColumns (only simple JSONPaths, evaluated in the page).
+const JSONPATH_OK = /^(\.[A-Za-z0-9_-]+|\['[^'\]]+'\]|\[\d+\]|\[\?\(@\.[A-Za-z0-9_.-]+=="[^"]*"\)\])+$/;
+ipcMain.handle('crdcols', wrap(async (ctx, id) => {
+  check(ctx);
+  if (typeof id !== 'string' || !CRD_RES.test(id) || id.length > 253) throw new Error('bad kind');
+  await vet(ctx, id);
+  const crd = JSON.parse(await kubectl(['get', 'crd', id, '--context', ctx, '-o', 'json'], { timeout: 30000 }));
+  const vs = crd.spec?.versions || [];
+  const v = vs.find((x) => x.storage) || vs[vs.length - 1];
+  return (v?.additionalPrinterColumns || [])
+    .filter((c) => c && !c.priority && typeof c.name === 'string' && c.name.length <= 40 && c.name !== 'Name' && c.name !== 'Age' && typeof c.jsonPath === 'string' && JSONPATH_OK.test(c.jsonPath))
+    .slice(0, 8).map((c) => ({ name: c.name, type: typeof c.type === 'string' ? c.type : 'string', jsonPath: c.jsonPath }));
 }));
 
 // Light-weight CRD listing (full CRD objects carry huge schemas).
@@ -113,14 +216,11 @@ ipcMain.handle('namespaces', wrap(async (ctx) => {
 }));
 
 ipcMain.handle('yaml', wrap(async (ctx, ns, kind, name) => {
-  check(ctx, ns, kind, name);
-  if (kind === 'secrets') {
-    // Never surface secret values in the UI.
-    const out = await kubectl(['get', 'secret', name, '--context', ctx, ...nsArgs(ns), '-o', 'json']);
-    const j = JSON.parse(out);
-    if (j.data) j.data = Object.fromEntries(Object.keys(j.data).map((k) => [k, '<redacted>']));
-    delete j.stringData;
-    return JSON.stringify(j, null, 2);
+  await checkKind(ctx, ns, kind, name);
+  if (sensitive(kind)) {
+    // Never surface secret values in the UI (core secrets and secret-like types alike).
+    const out = await kubectl(['get', kind, name, '--context', ctx, ...nsArgs(ns), '-o', 'json']);
+    return JSON.stringify(redact(JSON.parse(out)), null, 2);
   }
   return kubectl(['get', kind, name, '--context', ctx, ...nsArgs(ns), '-o', 'yaml']);
 }));
@@ -140,12 +240,16 @@ ipcMain.handle('secret:decode', wrap(async (ctx, ns, name) => {
 }));
 
 ipcMain.handle('describe', wrap(async (ctx, ns, kind, name) => {
-  check(ctx, ns, kind, name);
+  await checkKind(ctx, ns, kind, name);
+  // `describe` of a core secret never prints values, but a secret-like custom type may print its spec: use the redacted YAML instead.
+  if (kind !== 'secrets' && sensitive(kind)) throw new Error('describe is off for secret-like types (it can print their contents). Use the yaml tab: values are redacted.');
   return kubectl(['describe', kind, name, '--context', ctx, ...nsArgs(ns)]);
 }));
 
 ipcMain.handle('delete', wrap(async (ctx, ns, kind, name) => {
-  check(ctx, ns, kind, name);
+  await checkKind(ctx, ns, kind, name);
+  const t = typeOf(ctx, kind);
+  if (t && !t.verbs.includes('delete')) throw new Error(`${t.kind} objects cannot be deleted`);
   return kubectl(['delete', kind, name, '--context', ctx, ...nsArgs(ns)]);
 }));
 
