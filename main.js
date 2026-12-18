@@ -362,6 +362,123 @@ ipcMain.handle('ask:start', (e, id, prompt) => {
 });
 ipcMain.handle('ask:stop', (_e, id) => { asks.get(id)?.kill(); asks.delete(id); return true; });
 
+// ---- Ask Lily: read-only data collection about one resource (the answer goes through ask:start like Ask Claude) ----
+// Everything is fetched with `kubectl get/describe/logs` only, scrubbed here in main, capped per section and in total.
+const LILY_TOTAL = 60000; // the whole context; ask:start rejects prompts over 80000 chars
+const LILY_SECRET_NAME = /pass|secret|token|key|credential/i; // env var names whose VALUE is hidden
+const LILY_PLURAL = { ReplicaSet: 'replicasets', Deployment: 'deployments', StatefulSet: 'statefulsets', DaemonSet: 'daemonsets', Job: 'jobs', CronJob: 'cronjobs', Node: 'nodes' };
+const LILY_WORKLOADS = new Set(['deployments', 'statefulsets', 'daemonsets', 'replicasets', 'jobs']);
+const LILY_LABEL = /^[A-Za-z0-9._/-]{1,253}$/;
+function lilyScrub(o) { // env values by name, last-applied, managedFields noise
+  const walk = (x, key) => {
+    if (Array.isArray(x)) {
+      if (key === 'env') x.forEach((e) => { if (e && typeof e === 'object' && 'value' in e && LILY_SECRET_NAME.test(String(e.name))) e.value = '<redacted>'; });
+      x.forEach((v) => walk(v));
+    } else if (x && typeof x === 'object') for (const [k, v] of Object.entries(x)) walk(v, k);
+  };
+  walk(o);
+  if (o.metadata) { delete o.metadata.managedFields; if (o.metadata.annotations?.[LAST_APPLIED]) o.metadata.annotations[LAST_APPLIED] = '<redacted>'; }
+  return o;
+}
+function lilyDescribe(text) { // `describe` prints env values as "NAME:  value"
+  return text.split('\n').map((l) => {
+    if (l.includes('last-applied-configuration')) return l.replace(/(last-applied-configuration:?\s*).*/, '$1<redacted>');
+    const m = /^(\s+)([^\s:][^:]*):(\s+)(\S.*)$/.exec(l);
+    return m && LILY_SECRET_NAME.test(m[2]) && !/^<.*>$/.test(m[4]) ? `${m[1]}${m[2]}:${m[3]}<redacted>` : l;
+  }).join('\n');
+}
+function lilyLogText(text) { // best effort: logs are free text, so mask the obvious key=value / bearer patterns
+  return text.replace(/\b([\w.-]*(?:pass(?:word)?|secret|token|api[_-]?key|credential)[\w.-]*)(\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi, '$1$2<redacted>').replace(/\bBearer\s+[\w.~+/=-]{8,}/g, 'Bearer <redacted>');
+}
+const lilyFit = (text, cap, tail) => (text.length <= cap ? text : tail ? `[truncated: first ${text.length - cap} chars omitted]\n${text.slice(-cap)}` : `${text.slice(0, cap)}\n[truncated: ${text.length - cap} more chars omitted]`);
+const lilyState = (s) => (s ? JSON.stringify(s) : 'n/a');
+function lilyOwnerPlural(ctx, ref) {
+  const group = String(ref.apiVersion || '').includes('/') ? ref.apiVersion.split('/')[0] : '';
+  const found = [...(DISC.get(ctx)?.types?.values() || [])].find((t) => t.kind === ref.kind && t.group === group);
+  return LILY_PLURAL[ref.kind] || found?.id;
+}
+ipcMain.handle('lily:collect', wrap(async (ctx, ns, kind, name) => {
+  await checkKind(ctx, ns, kind, name);
+  if (typeof name !== 'string' || !name) throw new Error('bad name');
+  const secretish = sensitive(kind), na = nsArgs(ns), cluster = clusterScoped(ctx, kind);
+  const obj = JSON.parse(await kubectl(['get', kind, name, '--context', ctx, ...na, '-o', 'json'], { timeout: 30000 }));
+  const secs = [];
+  const grab = async (id, title, cap, fn, tail) => {
+    try { const t = await fn(); if (t != null && String(t).trim()) secs.push({ id, title, cap, tail, text: String(t) }); }
+    catch (e) { secs.push({ id, title, cap: 400, text: `(unavailable: ${String(e.message).split('\n')[0]})` }); }
+  };
+  if (secretish) { // metadata only: names of the keys at most, never values, never annotations (last-applied can carry them)
+    const md = obj.metadata || {};
+    const meta = { apiVersion: obj.apiVersion, kind: obj.kind, metadata: { name: md.name, namespace: md.namespace, labels: md.labels, creationTimestamp: md.creationTimestamp, ownerReferences: md.ownerReferences }, type: obj.type, dataKeys: Object.keys(obj.data || {}) };
+    await grab('manifest', 'Resource metadata (secret-like type: values are never collected)', 4000, async () => JSON.stringify(meta, null, 2));
+  } else {
+    const scrubbed = lilyScrub(JSON.parse(JSON.stringify(obj)));
+    await grab('manifest', 'Resource manifest (JSON, env values and last-applied removed)', 14000, async () => JSON.stringify(scrubbed, null, 2));
+    await grab('describe', 'kubectl describe', 10000, async () => lilyDescribe(await kubectl(['describe', kind, name, '--context', ctx, ...na], { timeout: 30000 })));
+  }
+  await grab('events', 'Events for this object', 6000, async () => {
+    const k = String(obj.kind || '');
+    if (!/^[A-Za-z0-9]+$/.test(k)) return '';
+    const items = JSON.parse(await kubectl(['get', 'events', '--context', ctx, ...(cluster || !ns || ns === '_all' ? ['--all-namespaces'] : na), '--field-selector', `involvedObject.name=${name},involvedObject.kind=${k}`, '-o', 'json'], { timeout: 30000 })).items || [];
+    items.sort((a, b) => String(a.lastTimestamp || a.eventTime || '').localeCompare(String(b.lastTimestamp || b.eventTime || '')));
+    return items.slice(-40).map((e) => `${e.type || ''} ${e.reason || ''} x${e.count || 1} ${e.lastTimestamp || e.eventTime || ''}: ${String(e.message || '').replace(/\s+/g, ' ')}`).join('\n') || '(no events)';
+  });
+  await grab('owners', 'Owner chain', 6000, async () => {
+    const chain = [`${obj.kind}/${name}`], details = [];
+    let cur = obj;
+    for (let depth = 0; depth < 5; depth++) {
+      const refs = cur.metadata?.ownerReferences || [];
+      const ref = refs.find((r) => r.controller) || refs[0];
+      if (!ref || !NAME.test(String(ref.name)) || !/^[A-Za-z0-9]+$/.test(String(ref.kind))) break;
+      chain.push(`${ref.kind}/${ref.name}`);
+      await discover(ctx);
+      const plural = lilyOwnerPlural(ctx, ref);
+      if (!plural || !KIND_SYNTAX.test(plural) || sensitive(plural)) break;
+      let o;
+      try { o = JSON.parse(await kubectl(['get', plural, ref.name, '--context', ctx, ...(clusterScoped(ctx, plural) ? [] : nsArgs(obj.metadata?.namespace || ns)), '-o', 'json'], { timeout: 20000 })); } catch (e) { details.push(`${ref.kind}/${ref.name}: unavailable (${String(e.message).split('\n')[0]})`); break; }
+      lilyScrub(o);
+      details.push(`${ref.kind}/${ref.name}: replicas=${o.spec?.replicas ?? 'n/a'} status=${JSON.stringify(o.status || {})}`);
+      cur = o;
+    }
+    return chain.length > 1 ? `${chain.join(' -> ')}\n\n${details.join('\n')}` : '(no owner: this object is not controlled by another)';
+  });
+  const plural0 = kind.split('.')[0];
+  if (kind === 'pods') {
+    const st = obj.status || {}, cs = (k) => (st[k] || []).map((c) => `- ${c.name} (${k.replace('Statuses', '')}): ready=${c.ready} restarts=${c.restartCount} state=${lilyState(c.state)} lastState=${lilyState(c.lastState)}`);
+    await grab('containers', 'Pod and container status', 6000, async () => [`phase=${st.phase} reason=${st.reason || ''} node=${obj.spec?.nodeName || ''}`, `conditions: ${(st.conditions || []).map((c) => `${c.type}=${c.status}${c.reason ? '(' + c.reason + ')' : ''}`).join(', ')}`, ...cs('initContainerStatuses'), ...cs('containerStatuses'), ...cs('ephemeralContainerStatuses')].join('\n'));
+    for (const c of (obj.spec?.containers || []).slice(0, 6)) {
+      if (!NAME.test(String(c.name))) continue;
+      const restarts = (st.containerStatuses || []).find((s) => s.name === c.name)?.restartCount || 0;
+      for (const prev of restarts > 0 ? [false, true] : [false]) {
+        await grab(`log:${c.name}${prev ? ':previous' : ''}`, `Logs: ${c.name} (${prev ? 'previous container' : 'current'}, last 200 lines)`, 8000,
+          async () => lilyLogText(await kubectl(['logs', name, '--context', ctx, ...na, '-c', c.name, '--tail=200', '--timestamps', ...(prev ? ['--previous'] : [])], { timeout: 20000 })), true);
+      }
+    }
+  } else if (LILY_WORKLOADS.has(plural0)) {
+    const ml = obj.spec?.selector?.matchLabels || {}, pairs = Object.entries(ml).filter(([k, v]) => LILY_LABEL.test(k) && LILY_LABEL.test(String(v)));
+    if (pairs.length) {
+      await grab('pods', 'Pods of this workload', 8000, async () => {
+        const items = JSON.parse(await kubectl(['get', 'pods', '--context', ctx, ...na, '-l', pairs.map(([k, v]) => `${k}=${v}`).join(','), '-o', 'json'], { timeout: 30000 })).items || [];
+        const counts = {}, lines = items.slice(0, 40).map((p) => {
+          const cs = p.status?.containerStatuses || [], why = cs.map((c) => c.state?.waiting?.reason || c.state?.terminated?.reason || c.lastState?.terminated?.reason).filter(Boolean).join(',');
+          const label = `${p.status?.phase}${why ? '/' + why : ''}`; counts[label] = (counts[label] || 0) + 1;
+          return `- ${p.metadata.name}: ${label} ready=${cs.filter((c) => c.ready).length}/${cs.length} restarts=${cs.reduce((n, c) => n + (c.restartCount || 0), 0)} lastExit=${cs.map((c) => c.lastState?.terminated?.exitCode).filter((x) => x !== undefined).join(',') || '-'}`;
+        });
+        return `${items.length} pod(s): ${Object.entries(counts).map(([k, v]) => `${k} x${v}`).join(', ') || 'none'}\n${lines.join('\n')}${items.length > 40 ? `\n[${items.length - 40} more pods not listed]` : ''}`;
+      });
+    }
+  }
+  let left = LILY_TOTAL;
+  const out = [], sections = [];
+  for (const s of secs) {
+    const cap = Math.max(0, Math.min(s.cap, left - 80));
+    const body = cap > 200 ? lilyFit(s.text, cap, s.tail).replace(/<\/?resource_data>/gi, '') : '';
+    sections.push({ id: s.id, title: s.title, chars: body.length, truncated: body.length < s.text.length, original: s.text.length });
+    if (body) { const piece = `### ${s.title}\n${body}\n`; out.push(piece); left -= piece.length; }
+  }
+  return { sections, text: out.join('\n'), chars: LILY_TOTAL - left };
+}));
+
 // ---- interactive shell inside a container: kubectl exec -it over a real pty (node-pty) ----
 let nodePty = null, nodePtyErr = '';
 try { nodePty = require('node-pty'); } catch (e) { nodePtyErr = e.message; }
