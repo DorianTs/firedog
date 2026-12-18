@@ -335,3 +335,10 @@ body.dragging { cursor: grabbing; user-select: none; }
 
 /* the list steps back while you are inside the side pane */
 .pane.dfocus .pmain { opacity: .72; transition: opacity .12s; }
+
+/* ArgoCD link */
+.dargo { flex: none; margin-left: auto; }
+.dargo + .dtabs { margin-left: 0; }
+.argobtn { background: var(--panel); border: 1px solid var(--flame); color: var(--gold); border-radius: 7px; padding: 3px 10px; cursor: pointer; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.argobtn:hover { background: var(--panel2); }
+.argobtn.off { border-color: var(--line); color: var(--muted); opacity: .55; }

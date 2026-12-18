@@ -390,7 +390,7 @@ const PANE_HTML = `
     <div class="twrap"><table><thead></thead><tbody></tbody></table><div class="empty" hidden></div></div>
   </div>
   <aside class="drawer" hidden>
-    <div class="dh"><div><div class="dtitle"></div><div class="dsub"></div></div><div class="dtabs"></div><button class="dclose" title="Close (Esc)">✕</button></div>
+    <div class="dh"><div><div class="dtitle"></div><div class="dsub"></div></div><div class="dargo"></div><div class="dtabs"></div><button class="dclose" title="Close (Esc)">✕</button></div>
     <div class="dtools"></div>
     <div class="dfind" hidden><input class="fq" placeholder="Find in view…" spellcheck="false"><span class="fcount muted"></span><button class="fprev" title="Previous match (⇧↵ · N · ⌘⇧G)">↑</button><button class="fnext" title="Next match (↵ · n · ⌘G)">↓</button><button class="fcase" title="Match case">Aa</button><button class="frx" title="Regular expression">.*</button><button class="fclose" title="Close (Esc)">✕</button></div>
     <pre class="dbody"></pre>
@@ -682,6 +682,7 @@ class Pane {
     if (!wasOpen) this.render();
     this.$('.dtitle').textContent = name;
     this.$('.dsub').textContent = `${k.label}${ns ? ' · ' + ns : ''} · ${this.ctx}`;
+    argoPaint(this);
     const tabs = isPod ? ['containers', 'describe', 'yaml', 'logs', 'shell'] : this.kind === 'secrets' ? ['describe', 'yaml', 'decoded'] : this.k.sensitive ? ['yaml'] : ['describe', 'yaml'];
     this.$('.dtabs').innerHTML = tabs.map((t) => `<button data-t="${t}" class="${t === tab ? 'on' : ''}">${t}</button>`).join('');
     this.$('.dtools').innerHTML = '';
@@ -1293,6 +1294,7 @@ function updHints() {
       .map(({ k }) => ({ label: `${k.alias[0]}  ${k.label}${k.group === 'Gateway API' || k.group === 'Envoy Gateway' ? '  · ' + k.group : k.api ? '  · ' + (k.apiGroup || 'core') : ''}${APP.linked && APP.panes.length > 1 ? '   → all panes' : ''}`, run: () => jumpKind(p, k.id) }));
     if (!q || 'ctx'.startsWith(q) || 'context'.startsWith(q) || /^(ctx|context)$/.test(q)) hintList.push({ label: 'context <name>   switch cluster context  (:ctx)', run: () => { cmd.value = ':context '; hintSel = 0; updHints(); }, keep: true });
     if (!q || 'ns'.startsWith(q) || 'namespace'.startsWith(q)) hintList.push({ label: 'ns <name>   switch namespace', run: () => { cmd.value = ':ns '; hintSel = 0; updHints(); }, keep: true });
+    if (!q || 'argocd'.startsWith(q)) hintList[q.length >= 3 ? 'unshift' : 'push']({ label: 'argocd   set the ArgoCD addresses  (o opens the app)', run: () => setTimeout(() => argoSettings(p.ctx), 0) }); // after the bar has closed, so the dialog keeps the focus
   }
   hintSel = Math.min(hintSel, Math.max(0, hintList.length - 1));
   hints.hidden = !hintList.length;
@@ -1331,7 +1333,7 @@ function help() {
   const rows = [
     S('Navigate'), [':', 'jump to any resource type the cluster serves (po, deploy, svc, ep, pdb, role, httproute, certificate…)'], [':api', 'browse every resource type of the cluster: Enter opens one'], [':ctx  or  :context', 'switch cluster context for this pane'], [':ns', 'namespaces view  ·  ":ns name" switches namespace'],
     ['/', 'filter rows (prefix ! to invert)'], ['↑ ↓  /  j k', 'move selection'], ['Enter', 'open (pod → containers, namespace → its pods, CRD → its resources, else describe)'], ['→  (on a resource)', 'open the side pane and step into it: ↑ ↓ scroll the document (or pick a container on pods), ← close it and go back to the list'], ['Esc', 'close / clear filters'],
-    S('Inspect'), ['/  or  ⌘F', 'find inside the open YAML / describe / logs view'], ['↵  ⇧↵  ·  n  N  ·  ⌘G  ⌘⇧G', 'next / previous match'], ['d', 'describe'], ['y', 'YAML'], ['c', 'containers of the pod'], ['x', 'decode a secret (Secrets view) · values stay on screen, never sent to Claude'], ['s', 'shell into a container (pods)  ·  scale (deployments)'], ['Ctrl+D', 'in the shell: exit and return to the containers (every key goes to the shell)'], ['l', 'logs (pods)'], ['a', 'ask Claude about the marked text'], ['s', 'scale'], ['r', 'rolling restart'], ['Ctrl+D', 'delete (in the list)'],
+    S('Inspect'), ['/  or  ⌘F', 'find inside the open YAML / describe / logs view'], ['↵  ⇧↵  ·  n  N  ·  ⌘G  ⌘⇧G', 'next / previous match'], ['d', 'describe'], ['y', 'YAML'], ['c', 'containers of the pod'], ['x', 'decode a secret (Secrets view) · values stay on screen, never sent to Claude'], ['s', 'shell into a container (pods)  ·  scale (deployments)'], ['Ctrl+D', 'in the shell: exit and return to the containers (every key goes to the shell)'], ['l', 'logs (pods)'], ['a', 'ask Claude about the marked text'], ['o', 'open the resource\'s ArgoCD application in the browser (needs the argocd.argoproj.io/tracking-id annotation)  ·  :argocd sets the ArgoCD addresses'], ['s', 'scale'], ['r', 'rolling restart'], ['Ctrl+D', 'delete (in the list)'],
     S('Panes'), ['⇧⌘A', 'link / unlink all panes: a resource jump (:po, :deploy …) then applies to every pane; cluster, namespace and filters stay per pane'], ['⌘D', 'new pane beside (to the right, copies the current scope)'], ['⇧⌘D', 'new pane below'], ['⌘W', 'close pane'], ['drag a pane header', 'move it: drop on an edge to split there, in the middle to swap'], ['drag a divider', 'resize panes'], ['⌘]', 'focus pane to the right'], ['⌘[', 'focus pane to the left'], ['click a tile', 'filter pods; click several to combine'], ['click the resource chip', 'same as :  (jump to a resource)'],
   ].map((r) => (typeof r === 'string' ? r : R(r))).join('');
   modal(`<h3>Firedog shortcuts</h3><table>${rows}</table><div class="row"><button id="mNo" class="primary">Got it</button></div>`, (c) => { const b = c.querySelector('#mNo'); b.onclick = () => closeModal(); b.focus(); });
@@ -1453,6 +1455,65 @@ function askShortcut() {
 }
 
 /* =====================================================================
+   ArgoCD link (key o, ArgoCD button in the side pane, :argocd settings)
+   The app comes from the argocd.argoproj.io/tracking-id annotation; the server address is a user setting kept by main.
+   ===================================================================== */
+const ARGO_ANN = 'argocd.argoproj.io/tracking-id', ARGO_LABEL = /^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/i;
+const argoTrack = (o) => { const v = o && o.metadata && o.metadata.annotations && o.metadata.annotations[ARGO_ANN]; return typeof v === 'string' ? v : ''; };
+// <app>:<group>/<kind>:<namespace>/<name>; <app> may be <app-namespace>_<app-name>. Keep in sync with argoParse() in main.js (which re-parses before anything opens).
+function argoParse(id) {
+  if (typeof id !== 'string' || id.length > 800 || !/^[\x21-\x7e]+$/.test(id)) return null;
+  const a = id.indexOf(':'), b = a < 0 ? -1 : id.indexOf(':', a + 1);
+  if (a <= 0 || b < 0) return null;
+  const head = id.slice(0, a), gk = id.slice(a + 1, b), rest = id.slice(b + 1);
+  const us = head.indexOf('_'), appNs = us < 0 ? '' : head.slice(0, us), app = us < 0 ? head : head.slice(us + 1);
+  const sl = gk.indexOf('/'), group = sl < 0 ? '' : gk.slice(0, sl), kind = sl < 0 ? gk : gk.slice(sl + 1);
+  const rs = rest.indexOf('/'), ns = rs < 0 ? '' : rest.slice(0, rs), name = rs < 0 ? rest : rest.slice(rs + 1);
+  if (!ARGO_LABEL.test(app) || app.length > 253 || (appNs && !ARGO_LABEL.test(appNs))) return null;
+  if (!/^[a-z0-9.-]{0,253}$/i.test(group) || !/^[A-Za-z0-9]{1,63}$/.test(kind) || (ns && !ARGO_LABEL.test(ns)) || !/^[A-Za-z0-9._:-]{1,253}$/.test(name)) return null;
+  return { appNs, app, group, kind, ns, name };
+}
+function argoPaint(p) { // the ArgoCD button + application chip in the side-pane header
+  const host = p.$('.dargo'), d = p.drawer; if (!host) return;
+  const t = d && d.obj ? argoParse(argoTrack(d.obj)) : null;
+  host.innerHTML = '<button class="argobtn" title=""></button>';
+  const b = host.firstChild;
+  b.classList.toggle('off', !t);
+  b.textContent = t ? `ArgoCD · ${t.appNs ? t.appNs + '/' : ''}${t.app}` : 'ArgoCD';
+  b.title = t ? 'Open this application in ArgoCD (o)' : 'Not managed by ArgoCD (no tracking-id annotation)';
+  b.onclick = () => argoOpen(p);
+}
+async function argoOpen(p) {
+  const o = p.cur(); if (!o) return;
+  const id = argoTrack(o);
+  if (!id) return toast('not managed by ArgoCD (no tracking-id annotation)');
+  if (!argoParse(id)) return toast('the ArgoCD tracking-id annotation has an unexpected format', true);
+  const r = await kube.argoOpen(p.ctx, id);
+  if (!r.ok) return toast(r.error, true);
+  if (r.data.opened) return toast(`Opening ${r.data.app} in ArgoCD`);
+  argoSettings(p.ctx, () => argoOpen(p), `No ArgoCD address is set for ${ENV_NAME[r.data.env] || 'this'} clusters yet. Enter it below (or a default for all).`);
+}
+async function argoSettings(ctx, after, why) {
+  const cur = await kube.argoGet(), saved = cur.ok ? cur.data : {}, mine = envOf(ctx);
+  const fields = [['prod', ENV_NAME.prod], ['stg', ENV_NAME.stg], ['dev', ENV_NAME.dev], ['misc', ENV_NAME.misc], ['default', 'Default']];
+  const rows = fields.map(([k, l]) => `<tr><td style="padding:3px 10px 3px 0;white-space:nowrap">${esc(l)}${k === mine ? ' <span class="muted">(this cluster)</span>' : ''}</td><td style="width:100%"><input data-k="${k}" value="${esc(saved[k] || '')}" placeholder="https://argocd.example.com" autocomplete="off" spellcheck="false" style="width:100%"></td></tr>`).join('');
+  modal(`<h3>ArgoCD addresses</h3><p>${esc(why || 'The address of your ArgoCD per environment. It is stored only on this Mac. Leave a row empty to use the default.')}</p><table style="width:100%">${rows}</table><p class="argoerr" style="color:var(--red);min-height:1.2em"></p><div class="row"><button id="mNo">Cancel</button><button id="mYes" class="primary">Save</button></div>`, (c) => {
+    const err = c.querySelector('.argoerr');
+    const save = async () => {
+      const urls = {}; c.querySelectorAll('input[data-k]').forEach((i) => { urls[i.dataset.k] = i.value; });
+      const r = await kube.argoSet(urls);
+      if (!r.ok) { err.textContent = r.error; return; }
+      closeModal(); toast('ArgoCD addresses saved');
+      if (after) after();
+    };
+    c.querySelectorAll('input').forEach((i) => { i.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } }; });
+    c.querySelector('#mNo').onclick = () => closeModal();
+    c.querySelector('#mYes').onclick = save;
+    (c.querySelector(`input[data-k="${mine}"]`) || c.querySelector('input')).focus();
+  });
+}
+
+/* =====================================================================
    global keys
    ===================================================================== */
 document.addEventListener('keydown', (e) => {
@@ -1488,6 +1549,7 @@ document.addEventListener('keydown', (e) => {
     case 'l': p.openAndFocus('logs'); break;
     case 'c': p.openAndFocus('containers'); break;
     case 'a': e.preventDefault(); askShortcut(); break;
+    case 'o': argoOpen(p); break;
     case 's': if (p.kind === 'pods') p.openDrawer('shell'); else p.doScale(); break;
     case 'x': if (p.kind === 'secrets') p.openAndFocus('decoded'); else toast('x decodes secrets: open the Secrets view with :secret'); break;
     case 'r': p.doRestart(); break;
