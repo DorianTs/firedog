@@ -52,7 +52,7 @@ module.exports = {
       await goto('sealedsecrets.bitnami.com');
       const items = await t.ev(`JSON.stringify(${P}.items)`); t.ok(!/CIPHERTEXT|last-applied/.test(items), 'nothing secret-like reached the page');
       await t.ev(`${P}.sel = 0; ${P}.render()`); await t.key('Enter'); await t.waitFor(`${P}.drawer && ${P}.drawer.tab === 'yaml'`);
-      t.eq(await t.ev(`[...${P}.el.querySelectorAll('.dtabs button')].map(b => b.textContent).join()`), 'yaml', 'only the redacted YAML is offered');
+      t.eq(await t.ev(`[...${P}.el.querySelectorAll('.dtabs button')].map(b => b.textContent).join()`), 'yaml,related', 'only the redacted YAML is offered');
       await t.waitFor(`${P}.$('.dbody').textContent.includes('metadata')`); const y = await t.ev(`${P}.$('.dbody').textContent`);
       t.ok(y.includes('<redacted>') && !/CIPHERTEXT|c2VhbGVk/.test(y), 'ciphertext and the last-applied annotation are redacted');
       t.eq(await t.ev(`${P}.$('.dbody').hasAttribute('data-secret')`), true, 'the view is marked as secret');

@@ -8,7 +8,7 @@ module.exports = {
 
     await t.test('lists and views a secret without ever showing its values', async () => {
       await t.ev(`${P}.sel = 0; ${P}.render()`); await t.key('Enter'); await t.waitFor(`${P}.drawer && ${P}.drawer.tab === 'describe'`);
-      t.eq(await t.ev(`[...${P}.el.querySelectorAll('.dtabs button')].map(b => b.textContent).join()`), 'describe,yaml,decoded');
+      t.eq(await t.ev(`[...${P}.el.querySelectorAll('.dtabs button')].map(b => b.textContent).join()`), 'describe,yaml,decoded,related');
       await t.key('y'); await t.waitFor(`${P}.$('.dbody').textContent.includes('metadata')`); const yaml = await body();
       t.ok(!/hunter2|aHVudGVy/.test(yaml), 'the YAML view has no secret data'); t.ok(yaml.includes('<redacted>'), 'values are replaced by a marker');
       t.ok(!JSON.stringify(await t.ev(`JSON.stringify(${P}.items)`)).includes('aHVudGVy'), 'the list data was stripped before it reached the page');

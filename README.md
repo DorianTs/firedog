@@ -29,6 +29,7 @@ If you live in k9s but wish you could see several clusters side by side, drag th
 * **Every resource type** &ndash; Firedog asks the cluster what it serves, so any type opens with `:` (`:ep`, `:pdb`, `:role`, `:cert` …) and `:api` browses them all, like k9s. Custom resources show their own printer columns. Secret-like types (SealedSecret, ExternalSecret …) are redacted and kept away from Claude, and deleting cluster-critical types (namespaces, nodes, CRDs, webhooks …) asks you to type the name.
 * **Gateway API & Envoy Gateway** &ndash; HTTPRoutes, Gateways, SecurityPolicies … with their accepted/programmed status, plus a `:crd` browser for any custom resource.
 * **Secrets handled carefully** &ndash; values are never displayed until you press `x`; decoded values can be masked for screen sharing and are never offered to the AI helper.
+* **Related resources** &ndash; `X` (or the `⎇ Related` button) shows what the selected object is connected to, k9s xray style: owners and children (Deployment → ReplicaSets → Pods, CronJobs, StatefulSets …), Services, Ingresses and Gateway API routes with the pods behind them, the ConfigMaps / Secrets / PVCs / ServiceAccount it uses, its node, HPAs, PVC ↔ PV, and who uses a ConfigMap or Secret (names only, never values). `↵` jumps to any entry, `⌫` goes back.
 * **Ask Claude** &ndash; mark any text (a stack trace, a pod's describe output) and ask about it through your own local [Claude Code](https://claude.com/claude-code) CLI. Optional.
 
 <table>
@@ -81,6 +82,7 @@ Open it, pick a cluster in the sidebar, and press `:` to jump to any resource. P
 | `s` | shell into a container (pods) · scale (deployments) |
 | `x` | decode a secret (Secrets view) |
 | `r` · `Ctrl+D` | rolling restart · delete (both ask first) |
+| `X` | related resources of the selected object (↑ ↓ pick, `↵` jump, `⌫` back) |
 | `a` | ask Claude about the marked text |
 | `⌘D` · `⇧⌘D` · `⌘W` | new pane beside · below · close |
 | `⌘[` `⌘]` | focus the pane to the left / right |

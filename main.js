@@ -300,6 +300,230 @@ ipcMain.handle('scope:set', (_e, sc) => {
   } catch { return false; }
 });
 
+// ---- related resources (k9s xray style): what is this object connected to? ----
+// Read-only. Everything is resolved here from a handful of lists (one per kind and namespace, never one call per object); only names,
+// namespaces and small status facts go to the page. Secret data is never read into the result: secrets are only ever matched by name.
+const REL_CAP = 40; // entries per group
+const REL_BUILTIN_GROUPS = new Set(['', 'apps', 'batch', 'networking.k8s.io', 'autoscaling', 'storage.k8s.io', 'apiextensions.k8s.io']);
+const REL_REF_KIND = { Pod: 'pods', ReplicaSet: 'replicasets', Deployment: 'deployments', StatefulSet: 'statefulsets', DaemonSet: 'daemonsets', Job: 'jobs', CronJob: 'cronjobs',
+  Service: 'services', Node: 'nodes', Ingress: 'ingresses', ConfigMap: 'configmaps', Secret: 'secrets', PersistentVolumeClaim: 'persistentvolumeclaims',
+  PersistentVolume: 'persistentvolumes', ServiceAccount: 'serviceaccounts', HorizontalPodAutoscaler: 'horizontalpodautoscalers' };
+const REL_NO_CHILDREN = new Set(['pods', 'services', 'configmaps', 'secrets', 'serviceaccounts', 'persistentvolumeclaims', 'ingresses', 'horizontalpodautoscalers', 'endpoints', 'events', 'namespaces']);
+const REL_ROUTE = /^(http|grpc|tcp|tls|udp)routes\./;
+const REL_USED_BY = { configmaps: 'configmaps', secrets: 'secrets', persistentvolumeclaims: 'pvcs', serviceaccounts: 'sa' };
+
+// resource id for an apiVersion + Kind pair (ownerReferences, scaleTargetRef, parentRefs), from the cluster's own discovery
+async function relKindId(ctx, apiVersion, kind) {
+  if (typeof kind !== 'string' || !/^[A-Za-z0-9]+$/.test(kind)) return undefined;
+  const group = typeof apiVersion === 'string' && apiVersion.includes('/') ? apiVersion.split('/')[0] : '';
+  const d = await discover(ctx);
+  for (const t of d.types?.values() || []) if (t.kind === kind && t.group === group) return KINDS.has(t.plural) && REL_BUILTIN_GROUPS.has(group) ? t.plural : t.id;
+  return REL_BUILTIN_GROUPS.has(group) ? REL_REF_KIND[kind] : undefined;
+}
+const relOwner = (o) => { const r = o?.metadata?.ownerReferences || []; return r.find((x) => x.controller) || r[0]; };
+const relLabelsMatch = (sel, labels) => { const k = Object.keys(sel || {}); return k.length > 0 && k.every((x) => labels?.[x] === sel[x]); };
+const relPodSpec = (o) => o.spec?.template?.spec || o.spec?.jobTemplate?.spec?.template?.spec || (o.spec?.containers ? o.spec : null);
+const relPodLabels = (o) => o.spec?.template?.metadata?.labels || o.spec?.jobTemplate?.spec?.template?.metadata?.labels || o.metadata?.labels || {};
+function relRefs(spec) { // names of the configmaps / secrets / pvcs / service account a pod spec uses
+  const r = { configmaps: new Set(), secrets: new Set(), pvcs: new Set(), sa: spec?.serviceAccountName || spec?.serviceAccount || 'default' };
+  if (!spec) return r;
+  const src = (s) => { if (s?.configMap?.name) r.configmaps.add(s.configMap.name); if (s?.secret?.name) r.secrets.add(s.secret.name); };
+  for (const v of spec.volumes || []) {
+    src(v); if (v.persistentVolumeClaim?.claimName) r.pvcs.add(v.persistentVolumeClaim.claimName);
+    for (const p of v.projected?.sources || []) src(p);
+  }
+  for (const c of [...(spec.containers || []), ...(spec.initContainers || [])]) {
+    for (const e of c.env || []) { if (e.valueFrom?.configMapKeyRef?.name) r.configmaps.add(e.valueFrom.configMapKeyRef.name); if (e.valueFrom?.secretKeyRef?.name) r.secrets.add(e.valueFrom.secretKeyRef.name); }
+    for (const f of c.envFrom || []) { if (f.configMapRef?.name) r.configmaps.add(f.configMapRef.name); if (f.secretRef?.name) r.secrets.add(f.secretRef.name); }
+  }
+  for (const s of spec.imagePullSecrets || []) if (s.name) r.secrets.add(s.name);
+  return r;
+}
+function relMiniPod(o) { // just enough of a pod for the page's status pill
+  const st = o.status || {};
+  const state = (s) => (s?.waiting ? { waiting: { reason: s.waiting.reason } } : s?.terminated ? { terminated: { reason: s.terminated.reason, exitCode: s.terminated.exitCode } } : s?.running ? { running: {} } : {});
+  const cs = (l) => (l || []).map((c) => ({ ready: !!c.ready, restartCount: c.restartCount || 0, state: state(c.state) }));
+  return { metadata: { deletionTimestamp: o.metadata?.deletionTimestamp }, spec: { containers: (o.spec?.containers || []).map(() => ({})) },
+    status: { phase: st.phase, reason: st.reason, containerStatuses: cs(st.containerStatuses), initContainerStatuses: cs(st.initContainerStatuses) } };
+}
+function relBadge(kind, o) { // [text, tone] for the status of a related object, from data already in hand
+  const s = o.status || {}, sp = o.spec || {};
+  if (['deployments', 'statefulsets', 'replicasets'].includes(kind)) { const want = sp.replicas ?? s.replicas ?? 0, have = s.readyReplicas || 0; return [`${have}/${want}`, have === want ? (want ? 'ok' : 'dim') : 'warn']; }
+  if (kind === 'daemonsets') { const want = s.desiredNumberScheduled || 0, have = s.numberReady || 0; return [`${have}/${want}`, have === want ? (want ? 'ok' : 'dim') : 'warn']; }
+  if (kind === 'jobs') return s.failed ? ['Failed', 'bad'] : s.succeeded ? ['Complete', 'dim'] : ['Running', 'warn'];
+  if (kind === 'nodes') { const r = (s.conditions || []).find((c) => c.type === 'Ready'); return r?.status === 'True' ? ['Ready', 'ok'] : ['NotReady', 'bad']; }
+  if (kind === 'persistentvolumeclaims' || kind === 'persistentvolumes') return s.phase ? [s.phase, s.phase === 'Bound' ? 'ok' : 'warn'] : null;
+  if (kind === 'horizontalpodautoscalers') return [`${s.currentReplicas ?? '?'}/${s.desiredReplicas ?? '?'}`, s.currentReplicas === s.desiredReplicas ? 'ok' : 'warn'];
+  return null;
+}
+
+ipcMain.handle('related', wrap(async (ctx, ns, kind, name) => {
+  await checkKind(ctx, ns, kind, name);
+  const cluster = clusterScoped(ctx, kind);
+  if (!cluster && (!ns || ns === '_all')) throw new Error('bad namespace');
+  const n = cluster ? '' : ns;
+  const raw = JSON.parse(await kubectl(['get', kind, name, '--context', ctx, ...nsArgs(n), '-o', 'json'], { timeout: 30000 }));
+  const o = sensitive(kind) ? { kind: raw.kind, metadata: raw.metadata } : raw; // values of secret-like types are dropped right here
+  const memo = new Map();
+  const get = async (k, kns, nm) => { // one object, or null (missing / not allowed)
+    if (typeof nm !== 'string' || !NAME.test(nm)) return null;
+    try { await checkKind(ctx, kns, k, nm); return JSON.parse(await kubectl(['get', k, nm, '--context', ctx, ...(clusterScoped(ctx, k) ? [] : nsArgs(kns)), '-o', 'json'])); } catch { return null; }
+  };
+  const list = (k, kns, extra = []) => { // one list per kind and namespace
+    const key = `${k}|${kns}|${extra.join(' ')}`;
+    if (!memo.has(key)) {
+      memo.set(key, (async () => {
+        try {
+          await checkKind(ctx, kns, k);
+          const items = JSON.parse(await kubectl(['get', k, '--context', ctx, ...(clusterScoped(ctx, k) ? [] : kns === '_all' ? ['--all-namespaces'] : [`-n=${kns}`]), ...extra, '-o', 'json'], { timeout: 45000 })).items || [];
+          if (sensitive(k)) items.forEach(strip);
+          return items;
+        } catch { return []; }
+      })());
+    }
+    return memo.get(key);
+  };
+  const ent = (k, x, extra) => ({ kind: k, ns: clusterScoped(ctx, k) ? '' : x.metadata?.namespace || n, name: x.metadata?.name, ...(k === 'pods' ? { pod: relMiniPod(x) } : { badge: relBadge(k, x) || undefined }), ...extra });
+  const stub = (k, kns, nm, extra) => ({ kind: k, ns: clusterScoped(ctx, k) ? '' : kns, name: nm, ...extra });
+  const groups = [], seen = new Set();
+  const add = (title, items) => {
+    const fresh = items.filter((e) => e.name && !seen.has(`${e.kind}|${e.ns}|${e.name}`) && !(e.kind === kind && e.ns === n && e.name === name));
+    fresh.forEach((e) => seen.add(`${e.kind}|${e.ns}|${e.name}`));
+    if (!fresh.length) return;
+    fresh.sort((a, b) => a.name.localeCompare(b.name));
+    groups.push({ title, total: fresh.length, items: fresh.slice(0, REL_CAP) });
+  };
+  const podsSelectedBy = async (svcs) => (await list('pods', n)).filter((p) => svcs.some((s) => relLabelsMatch(s.spec?.selector, p.metadata?.labels)));
+  const workloadsOf = async (pods) => { // top-level owner of each pod (Deployment, StatefulSet, CronJob, custom controller), from the already fetched lists
+    const [rs, jobs] = await Promise.all([list('replicasets', n), list('jobs', n)]);
+    const byName = { ReplicaSet: new Map(rs.map((x) => [x.metadata.name, x])), Job: new Map(jobs.map((x) => [x.metadata.name, x])) };
+    const out = new Map();
+    for (const p of pods) {
+      let ref = relOwner(p);
+      for (let i = 0; i < 3 && ref; i++) { const next = relOwner(byName[ref.kind]?.get(ref.name)); if (!next) break; ref = next; }
+      const id = ref && await relKindId(ctx, ref.apiVersion, ref.kind);
+      if (id) out.set(`${id}/${ref.name}`, stub(id, n, ref.name));
+    }
+    return [...out.values()];
+  };
+  const routeTypes = async () => [...((await discover(ctx)).types?.values() || [])].filter((t) => REL_ROUTE.test(t.id) && t.namespaced).slice(0, 6);
+  const backendsOf = (id, x) => { // services an Ingress / Gateway API route sends traffic to
+    const out = [];
+    if (id === 'ingresses') {
+      const be = (b) => { const s = b?.service?.name || b?.serviceName; if (s) out.push({ ns: n, name: s }); };
+      be(x.spec?.defaultBackend); for (const r of x.spec?.rules || []) for (const p of r.http?.paths || []) be(p.backend);
+    } else if (REL_ROUTE.test(id)) {
+      for (const r of x.spec?.rules || []) for (const b of r.backendRefs || []) if (!b.kind || b.kind === 'Service') out.push({ ns: b.namespace || x.metadata?.namespace || n, name: b.name });
+    }
+    return out;
+  };
+  const viaServices = async (refs) => { // backends -> Services (found or missing) -> pods behind them
+    const uniq = [...new Map(refs.map((r) => [`${r.ns}/${r.name}`, r])).values()].slice(0, 20);
+    const pods = [];
+    for (const ns2 of [...new Set(uniq.map((r) => r.ns))].slice(0, 3)) {
+      const have = await list('services', ns2), want = uniq.filter((r) => r.ns === ns2);
+      const found = have.filter((s) => want.some((r) => r.name === s.metadata.name));
+      add('Services', [...found.map((s) => ent('services', s)), ...want.filter((r) => !found.some((s) => s.metadata.name === r.name)).map((r) => stub('services', ns2, r.name, { badge: ['missing', 'bad'] }))]);
+      if (ns2 === n) pods.push(...(await podsSelectedBy(found)));
+    }
+    add('Pods behind them', pods.map((p) => ent('pods', p)));
+  };
+
+  // owners, nearest first (Pod -> ReplicaSet -> Deployment ...)
+  const owners = [];
+  for (let cur = o, hop = 0; hop < 5; hop++) {
+    const ref = relOwner(cur); if (!ref) break;
+    const id = await relKindId(ctx, ref.apiVersion, ref.kind); if (!id) break;
+    const own = await get(id, n, ref.name);
+    owners.push(own ? ent(id, own) : stub(id, n, ref.name));
+    if (!own) break;
+    cur = own;
+  }
+  add('Owned by', owners);
+
+  // children: everything below this object in the ownerReferences tree (pods, replicasets and jobs are the kinds that get owned)
+  if (!cluster && !REL_NO_CHILDREN.has(kind) && !sensitive(kind)) {
+    const [pods, rs, jobs] = await Promise.all([list('pods', n), list('replicasets', n), list('jobs', n)]);
+    const mine = new Set([o.metadata?.uid, `${o.kind || typeOf(ctx, kind)?.kind}/${name}`].filter(Boolean));
+    const cand = [['replicasets', rs, 'ReplicaSet'], ['jobs', jobs, 'Job'], ['pods', pods, 'Pod']].flatMap(([k, items, kd]) => items.map((x) => ({ k, x, keys: [x.metadata?.uid, `${kd}/${x.metadata?.name}`].filter(Boolean) })));
+    const owned = new Set();
+    for (let grew = true, pass = 0; grew && pass < 4; pass++) {
+      grew = false;
+      for (const c of cand) {
+        if (owned.has(c)) continue;
+        if ((c.x.metadata?.ownerReferences || []).some((r) => mine.has(r.uid) || mine.has(`${r.kind}/${r.name}`))) { owned.add(c); c.keys.forEach((k) => mine.add(k)); grew = true; }
+      }
+    }
+    for (const [k, title] of [['replicasets', 'ReplicaSets'], ['jobs', 'Jobs'], ['pods', 'Pods']]) add(title, [...owned].filter((c) => c.k === k).map((c) => ent(k, c.x)));
+  }
+
+  // what this object uses (workloads and pods) and which Services select it
+  const spec = sensitive(kind) ? null : relPodSpec(o);
+  if (spec) {
+    const refs = relRefs(spec);
+    add('ConfigMaps', [...refs.configmaps].map((x) => stub('configmaps', n, x)));
+    add('Secrets', [...refs.secrets].map((x) => stub('secrets', n, x)));
+    add('PersistentVolumeClaims', [...refs.pvcs].map((x) => stub('persistentvolumeclaims', n, x)));
+    add('ServiceAccount', [stub('serviceaccounts', n, refs.sa)]);
+    if (kind === 'pods' && o.spec?.nodeName) { const node = await get('nodes', '', o.spec.nodeName); add('Node', [node ? ent('nodes', node) : stub('nodes', '', o.spec.nodeName)]); }
+    const labels = relPodLabels(o);
+    add('Services', (await list('services', n)).filter((s) => relLabelsMatch(s.spec?.selector, labels)).map((s) => ent('services', s)));
+  }
+
+  // autoscalers pointing at this workload / the target of this autoscaler
+  if (kind === 'horizontalpodautoscalers') {
+    const ref = o.spec?.scaleTargetRef, id = ref && await relKindId(ctx, ref.apiVersion, ref.kind), t = id && await get(id, n, ref.name);
+    if (id) add('Scales', [t ? ent(id, t) : stub(id, n, ref.name, { badge: ['missing', 'bad'] })]);
+  } else if (['deployments', 'statefulsets', 'replicasets'].includes(kind)) {
+    const tk = o.kind || typeOf(ctx, kind)?.kind;
+    add('Autoscaled by', (await list('horizontalpodautoscalers', n)).filter((h) => h.spec?.scaleTargetRef?.name === name && h.spec.scaleTargetRef.kind === tk).map((h) => ent('horizontalpodautoscalers', h)));
+  }
+
+  if (kind === 'services') {
+    const pods = await podsSelectedBy([o]);
+    add('Pods (selector)', pods.map((p) => ent('pods', p)));
+    add('Workloads', await workloadsOf(pods));
+    const ep = await get('endpoints', n, name);
+    if (ep) {
+      const cnt = (f) => (ep.subsets || []).reduce((a, s) => a + (s[f] || []).length, 0), ready = cnt('addresses'), not = cnt('notReadyAddresses');
+      add('Endpoints', [ent('endpoints', ep, { badge: [`${ready} ready${not ? ` · ${not} not ready` : ''}`, not || !ready ? 'warn' : 'ok'] })]);
+    }
+    add('Ingresses', (await list('ingresses', n)).filter((i) => backendsOf('ingresses', i).some((b) => b.name === name)).map((i) => ent('ingresses', i)));
+    const routes = [];
+    for (const t of await routeTypes()) for (const r of await list(t.id, n)) if (backendsOf(t.id, r).some((b) => b.name === name && b.ns === n)) routes.push(ent(KINDS.has(t.plural) ? t.plural : t.id, r));
+    add('Routes', routes);
+  }
+  if (kind === 'ingresses' || REL_ROUTE.test(kind)) {
+    await viaServices(backendsOf(kind, o));
+    if (kind === 'ingresses') add('Secrets', (o.spec?.tls || []).filter((t) => t.secretName).map((t) => stub('secrets', n, t.secretName)));
+    else {
+      for (const pr of (o.spec?.parentRefs || []).slice(0, 10)) {
+        const id = await relKindId(ctx, `${pr.group ?? 'gateway.networking.k8s.io'}/v1`, pr.kind || 'Gateway');
+        if (id && pr.name) add('Attached to', [stub(id, pr.namespace || n, pr.name)]);
+      }
+    }
+  }
+  if (kind === 'nodes') {
+    const pods = (await list('pods', '_all', ['--field-selector', `spec.nodeName=${name}`])).filter((p) => p.spec?.nodeName === name);
+    add('Pods', pods.map((p) => ent('pods', p)));
+  }
+  if (kind === 'persistentvolumeclaims' && o.spec?.volumeName) { const pv = await get('persistentvolumes', '', o.spec.volumeName); add('Volume', [pv ? ent('persistentvolumes', pv) : stub('persistentvolumes', '', o.spec.volumeName)]); }
+  if (kind === 'persistentvolumes' && o.spec?.claimRef?.name) {
+    const cr = o.spec.claimRef, c = await get('persistentvolumeclaims', cr.namespace, cr.name);
+    add('Claim', [c ? ent('persistentvolumeclaims', c) : stub('persistentvolumeclaims', cr.namespace, cr.name)]);
+  }
+
+  // "used by": one pod list for the namespace, matched by name
+  const slot = REL_USED_BY[kind];
+  if (slot && !cluster) {
+    const users = (await list('pods', n)).filter((p) => { const r = relRefs(p.spec); return slot === 'sa' ? r.sa === name : r[slot].has(name); });
+    add('Workloads using it', await workloadsOf(users));
+    add('Pods using it', users.map((p) => ent('pods', p)));
+    if (kind === 'secrets') add('Ingresses (TLS)', (await list('ingresses', n)).filter((i) => (i.spec?.tls || []).some((t) => t.secretName === name)).map((i) => ent('ingresses', i)));
+  }
+  return { self: { kind, ns: n, name }, groups };
+}));
+
 // ---- log streaming ----
 const streams = new Map();
 ipcMain.handle('logs:start', wrap(async (ctx, ns, name, container, opts = {}, id) => {
