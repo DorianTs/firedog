@@ -1633,6 +1633,8 @@ async function runLily(question) {
   kube.askStart(id, prompt).then((r) => { if (!r.ok && ASK.id === id) { ASK.running = false; $('#askOut').innerHTML = `<div class="err">${esc(r.error)}</div>`; } });
 }
 document.querySelector('.lily-quick').onclick = (e) => { const b = e.target.closest('button'); if (b) { $('#askQ').value = b.dataset.q; runAsk(b.dataset.q); } };
+
+/* =====================================================================
    ArgoCD link (key o, ArgoCD button in the side pane, :argocd settings)
    The app comes from the argocd.argoproj.io/tracking-id annotation; the server address is a user setting kept by main.
    ===================================================================== */
