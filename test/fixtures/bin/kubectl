@@ -160,6 +160,23 @@ const kindKey = (k) => { // `kubectl get deployments.apps` and `get deployments`
 };
 const W = world();
 
+/* ===== merged multi-pod logs fixtures (suite 18) ===== */
+const sel = (o, labels) => { o.spec = { ...(o.spec || {}), selector: { matchLabels: labels } }; return o; };
+const wl = (ns, name, labels, extra = {}) => sel({ metadata: { name, namespace: ns, creationTimestamp: ago(400), ...extra }, spec: {}, status: {} }, labels);
+const appOf = (podPrefix) => W.pods.find((p) => p.metadata.name.startsWith(podPrefix)).metadata.labels.app; // the fake pods' app label is derived from their name
+W.deployments.filter((d) => ['checkout-api', 'metrics-agent'].includes(d.metadata.name)).forEach((d) => sel(d, { app: appOf(d.metadata.name) })); // pods: 2 with sidecars / 3 plain
+W.services.filter((x) => x.metadata.name === 'checkout-api').forEach((x) => { x.spec.selector = { app: 'checkout-api' }; });
+W.daemonsets = [wl('batch', 'batch-worker', { app: appOf('batch-worker') })]; // 150 pods: over the fan-out cap
+W.replicasets = [wl('checkout', 'evil-rs', { app: 'x,tier=y' })]; // a selector value that is not a valid label value
+const backupPod = W.pods.find((p) => p.metadata.name === 'nightly-backup-28391');
+backupPod.metadata.ownerReferences = [{ kind: 'Job', name: 'nightly-backup-28391' }]; backupPod.metadata.labels['job-name'] = 'nightly-backup-28391';
+W.jobs = [{ ...wl('payments', 'nightly-backup-28391', { 'job-name': 'nightly-backup-28391' }), }]; W.jobs[0].metadata.ownerReferences = [{ kind: 'CronJob', name: 'nightly-backup' }];
+W.cronjobs = [{ metadata: { name: 'nightly-backup', namespace: 'payments', creationTimestamp: ago(900) }, spec: { schedule: '0 2 * * *' }, status: {} }];
+// scale-up / rollout while following: the test drops marker files next to the fake log
+const MARK = (n) => LOG && fs.existsSync(LOG + '.' + n);
+if (MARK('newpod')) W.pods.push(pod('monitoring', 'metrics-agent-3', {}));
+if (MARK('droppod')) W.pods.splice(W.pods.findIndex((p) => p.metadata.name === 'metrics-agent-1'), 1);
+
 /* ------------------------------------------------------------------ commands ------------- */
 const cmd = args[0] === '--context' ? args[2] : args[0]; // exec / logs put `--context <name>` first
 
@@ -171,6 +188,12 @@ if (cmd === 'api-resources') {
 if (cmd === 'get' && args[1] === 'crd' && args[2] && !args[2].startsWith('-')) { // a single CRD (Firedog reads its printer columns)
   if (args[2] !== 'certificates.cert-manager.io') die(`Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io "${args[2]}" not found`);
   return out(JSON.stringify({ metadata: { name: args[2] }, ...CERT_CRD }));
+}
+
+if (cmd === 'get' && args[1] === 'pods' && (args.includes('-l') || args.includes('--selector'))) { // pods matching a label selector (merged logs)
+  const want = (flag('-l') || flag('--selector')).split(','), nsA = args.find((a) => a.startsWith('-n='));
+  const ok = (o) => want.every((w) => { const [k, v] = w.split('='); return v === undefined ? k in (o.metadata.labels || {}) : (o.metadata.labels || {})[k] === v; });
+  return out(JSON.stringify({ apiVersion: 'v1', kind: 'List', items: W.pods.filter((o) => (!nsA || o.metadata.namespace === nsA.slice(3)) && ok(o)) }));
 }
 
 if (cmd === 'get') {
@@ -203,6 +226,17 @@ if (cmd === 'top') {
   if (args[1] === 'nodes') return out('ip-10-0-1-10.ec2.internal 420m 10% 3100Mi 20%\n');
   const all = args.includes('--all-namespaces');
   return out(scoped(W.pods).map((p) => `${all ? p.metadata.namespace + ' ' : ''}${p.metadata.name} ${20 + (p.metadata.name.length * 3) % 400}m ${60 + (p.metadata.name.length * 7) % 900}Mi`).join('\n') + '\n');
+}
+
+if (cmd === 'logs' && args.includes('--tail=200')) { // merged multi-pod logs: one stream per pod/container, timestamps interleaved across pods
+  const pod = args[1], c = flag('-c') || '', follow = args.includes('-f');
+  if (LOG) fs.appendFileSync(LOG + '.mlogs', process.pid + ' ' + pod + ' ' + c + '\n');
+  let h = 0; for (const ch of pod + c) h = (h * 31 + ch.charCodeAt(0)) % 900;
+  const BASE = Date.parse('2020-01-01T00:00:00Z');
+  for (let n = 1; n <= 6; n++) out(`${new Date(BASE + n * 1000 + h).toISOString().replace('Z', '000Z')} ${n === 4 ? 'ERROR' : 'INFO'} ${pod.split('-').pop()} ${c} line ${n}\n`);
+  if (!follow) return;
+  let n = 6; setInterval(() => out(`${new Date().toISOString().replace('Z', '000Z')} INFO ${pod.split('-').pop()} ${c} live ${++n}\n`), 300);
+  return;
 }
 
 if (cmd === 'logs') {

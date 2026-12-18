@@ -320,6 +320,122 @@ ipcMain.handle('logs:start', wrap(async (ctx, ns, name, container, opts = {}, id
 }));
 ipcMain.handle('logs:stop', wrap(async (id) => { streams.get(id)?.kill(); streams.delete(id); return true; }));
 
+// ---- merged multi-pod logs: one stream for every pod of a workload ----
+// The page only names the workload (kind + name); the pods are resolved HERE from its selector, so the page never supplies a
+// pod list or a raw selector. Selector keys/values are validated before they reach kubectl (which also gets them as one argv entry).
+const WORKLOAD_LOGS = new Set(['deployments', 'statefulsets', 'daemonsets', 'replicasets', 'jobs', 'cronjobs', 'services']);
+const LABEL_KEY = /^([a-z0-9]([-a-z0-9.]*[a-z0-9])?\/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$/;
+const LABEL_VAL = /^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$/;
+const MLOG_MAX_PODS = 20, MLOG_MAX_STREAMS = 40, MLOG_TAIL = 200;
+// How often a followed view re-reads the selector to pick up new pods (FIREDOG_MLOGS_RESOLVE_MS: test hook, 200..60000).
+const MLOG_RESOLVE_MS = (() => { const v = Number(process.env.FIREDOG_MLOGS_RESOLVE_MS); return v >= 200 && v <= 60000 ? v : 10000; })();
+const mstreams = new Map(); // id -> session
+
+function selectorArg(sel, flat) { // -> the `-l` value; an empty selector would match every pod, so it is an error
+  const parts = [];
+  const key = (k) => { if (typeof k !== 'string' || k.length > 253 || !LABEL_KEY.test(k)) throw new Error('unsupported label selector'); return k; };
+  const val = (v) => { if (typeof v !== 'string' || v.length > 63 || !LABEL_VAL.test(v)) throw new Error('unsupported label selector'); return v; };
+  const eq = flat ? sel : sel?.matchLabels;
+  if (eq && typeof eq === 'object') for (const [k, v] of Object.entries(eq)) parts.push(`${key(k)}=${val(v)}`);
+  if (!flat && Array.isArray(sel?.matchExpressions)) {
+    for (const e of sel.matchExpressions) {
+      const k = key(e?.key);
+      if (e.operator === 'Exists') parts.push(k);
+      else if (e.operator === 'DoesNotExist') parts.push(`!${k}`);
+      else if ((e.operator === 'In' || e.operator === 'NotIn') && Array.isArray(e.values) && e.values.length) parts.push(`${k} ${e.operator === 'In' ? 'in' : 'notin'} (${e.values.map(val).join(',')})`);
+      else throw new Error('unsupported label selector');
+    }
+  }
+  if (!parts.length) throw new Error('this resource has no label selector, so its pods cannot be found');
+  return parts.join(',');
+}
+async function mlogsResolve(ctx, ns, kind, name) { // -> { pods: [{ name, phase, created, containers }], total }
+  const get = async (k, extra) => JSON.parse(await kubectl(['get', k, ...extra, '--context', ctx, `-n=${ns}`, '-o', 'json'], { timeout: 30000 }));
+  let items;
+  if (kind === 'cronjobs') { // a CronJob owns Jobs, which own the pods
+    await get('cronjobs', [name]);
+    const jobs = new Set((await get('jobs', [])).items.filter((j) => (j.metadata?.ownerReferences || []).some((r) => r.kind === 'CronJob' && r.name === name)).map((j) => j.metadata.name));
+    items = (await get('pods', [])).items.filter((p) => (p.metadata?.ownerReferences || []).some((r) => r.kind === 'Job' && jobs.has(r.name)));
+  } else {
+    const o = await get(kind, [name]);
+    items = (await get('pods', ['-l', selectorArg(o.spec?.selector, kind === 'services')])).items;
+  }
+  const pods = items.map((p) => ({
+    name: p.metadata?.name, phase: p.status?.phase, created: p.metadata?.creationTimestamp || '',
+    containers: (p.spec?.containers || []).map((c) => c.name).filter((c) => typeof c === 'string' && NAME.test(c)),
+  })).filter((p) => typeof p.name === 'string' && NAME.test(p.name) && p.containers.length && ['Running', 'Succeeded', 'Failed'].includes(p.phase)); // a Pending pod has no logs yet: it is picked up once it runs
+  pods.sort((a, b) => (a.created < b.created ? 1 : a.created > b.created ? -1 : a.name < b.name ? -1 : 1)); // newest first
+  return { pods, total: pods.length };
+}
+function podShorts(names, workload) { // short, unique labels: the pod-specific tail of the name
+  const pre = `${workload}-`, rest = names.map((n) => (n.startsWith(pre) && n.length > pre.length ? n.slice(pre.length) : n)), last = rest.map((r) => r.split('-').pop());
+  const cnt = new Map(); last.forEach((x) => cnt.set(x, (cnt.get(x) || 0) + 1));
+  return names.map((n, i) => (cnt.get(last[i]) === 1 && last[i] ? last[i] : rest[i] || n));
+}
+function mlogsStop(id) {
+  const s = mstreams.get(id); if (!s) return;
+  s.stopped = true; clearInterval(s.timer); clearInterval(s.flusher);
+  s.procs.forEach((p) => { try { p.kill(); } catch {} });
+  mstreams.delete(id);
+}
+ipcMain.handle('mlogs:start', wrap(async (ctx, ns, kind, name, opts, id) => {
+  if (typeof ctx !== 'string') throw new Error('bad context');
+  check(ctx, ns, kind, name);
+  if (!WORKLOAD_LOGS.has(kind)) throw new Error('bad kind');
+  if (!ns || ns === '_all') throw new Error('bad namespace');
+  if (!Number.isInteger(id) || id <= 0 || mstreams.has(id)) throw new Error('bad id');
+  const follow = !!(opts && opts.follow === true);
+  const win = BrowserWindow.getAllWindows()[0];
+  const s = { stopped: false, procs: new Set(), tracked: new Map(), streams: new Set(), out: [], open: 0, timer: 0, flusher: 0, busy: false, lastNote: '' };
+  const send = (t, d) => { if (!s.stopped && win && !win.isDestroyed()) win.webContents.send('mlogs:data', { id, t, d }); };
+  const pushPods = (meta) => {
+    const names = [...s.tracked.keys()], shorts = podShorts(names, name);
+    send('pods', { pods: names.map((n, k) => { const t = s.tracked.get(n); return { i: t.i, pod: n, short: shorts[k], containers: t.containers, state: t.gone ? 'gone' : 'live' }; }), ...meta });
+  };
+  const startStream = (pod, c, i) => {
+    const key = `${pod}/${c}`; if (s.streams.has(key) || s.streams.size >= MLOG_MAX_STREAMS) return;
+    s.streams.add(key);
+    const args = ['logs', pod, '--context', ctx, `-n=${ns}`, '-c', c, `--tail=${MLOG_TAIL}`, '--timestamps'];
+    if (follow) args.push('-f');
+    const p = spawn('kubectl', args, { env: ENV });
+    s.procs.add(p); s.open++;
+    let buf = '', err = '';
+    p.stdout.on('data', (d) => { buf += d.toString(); const parts = buf.split('\n'); buf = parts.pop(); for (const l of parts) if (l.trim()) s.out.push([i, c, l]); });
+    p.stderr.on('data', (d) => { err += d.toString(); });
+    p.on('error', (x) => { err += x.message; });
+    p.on('close', () => {
+      if (buf.trim()) s.out.push([i, c, buf]);
+      s.procs.delete(p); s.open--;
+      if (err.trim()) send('note', `${pod}/${c}: ${err.trim().split('\n').slice(-1)[0].slice(0, 300)}`);
+      if (!follow && !s.open && s.resolved) { flush(); send('end', ''); }
+    });
+  };
+  const flush = () => { while (s.out.length) send('lines', s.out.splice(0, 500)); };
+  const refresh = async (first) => {
+    const r = await mlogsResolve(ctx, ns, kind, name);
+    if (s.stopped) return;
+    const shown = r.pods.slice(0, MLOG_MAX_PODS), present = new Set(r.pods.map((p) => p.name));
+    for (const p of shown) if (!s.tracked.has(p.name)) s.tracked.set(p.name, { i: s.tracked.size, containers: p.containers, gone: false });
+    for (const [n, t] of s.tracked) if (!present.has(n)) t.gone = true;
+    pushPods({ total: r.total, shown: Math.min(r.total, MLOG_MAX_PODS), first });
+    for (const p of shown) for (const c of p.containers) startStream(p.name, c, s.tracked.get(p.name).i);
+    s.resolved = true;
+    if (!follow && !s.open) { flush(); send('end', ''); }
+  };
+  mstreams.set(id, s);
+  try { await refresh(true); } catch (e) { mlogsStop(id); throw e; }
+  s.flusher = setInterval(flush, 80);
+  if (follow) {
+    s.timer = setInterval(async () => { // pick up pods created by a rollout or scale-up, mark the ones that went away
+      if (s.busy) return; s.busy = true;
+      try { await refresh(false); } catch (e) { if (e.message !== s.lastNote) { s.lastNote = e.message; send('note', `could not refresh the pod list: ${e.message.split('\n')[0]}`); } }
+      s.busy = false;
+    }, MLOG_RESOLVE_MS);
+  }
+  return true;
+}));
+ipcMain.handle('mlogs:stop', wrap(async (id) => { if (Number.isInteger(id)) mlogsStop(id); return true; }));
+
 // ---- "Ask Claude" about marked text: local Claude Code CLI, no tools, no MCP, no saved session ----
 const ASK_SYSTEM = 'You are an on-call Kubernetes / DevOps assistant embedded in a cluster browser. ' +
   'The user marked some text from a cluster view and asks about it. Be concise and concrete. ' +
@@ -443,5 +559,5 @@ function createWindow() {
 }
 
 app.whenReady().then(() => { buildMenu(); createWindow(); });
-app.on('window-all-closed', () => { streams.forEach((p) => p.kill()); asks.forEach((p) => p.kill()); terms.forEach((t) => { try { t.kill(); } catch {} }); app.quit(); });
+app.on('window-all-closed', () => { streams.forEach((p) => p.kill()); [...mstreams.keys()].forEach(mlogsStop); asks.forEach((p) => p.kill()); terms.forEach((t) => { try { t.kill(); } catch {} }); app.quit(); });
 app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
