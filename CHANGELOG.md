@@ -4,6 +4,13 @@ All notable changes to Firedog are documented here. This file is maintained by
 [release-please](https://github.com/googleapis/release-please) from Conventional Commit messages;
 see [docs/RELEASING.md](docs/RELEASING.md).
 
+## [0.2.0](https://github.com/DorianTs/firedog/compare/v0.1.0...v0.2.0) (2026-12-18)
+
+
+### Features
+
+* browse every resource type the cluster serves ([#12](https://github.com/DorianTs/firedog/issues/12)) ([ebe8b16](https://github.com/DorianTs/firedog/commit/ebe8b1679f0a9db318def7a2ba23eed3215e33c9))
+
 ## 0.1.0 (2026-12-12)
 
 First public release. A fiery, modern, keyboard-first desktop UI for Kubernetes, inspired by k9s. macOS (Apple Silicon) only.
