@@ -14,7 +14,7 @@ module.exports = {
 
     await t.test('the X shortcut opens the related tab of the selected deployment, grouped', async () => {
       await select('checkout-api'); await t.key('X'); await ready();
-      t.eq(await t.ev(`[...${P}.el.querySelectorAll('.dtabs button')].map(b => b.textContent).join()`), 'describe,yaml,related');
+      t.eq(await t.ev(`[...${P}.el.querySelectorAll('.dtabs button')].map(b => b.textContent).join()`), 'describe,yaml,logs,related');
       t.eq(await t.ev(`${P}.drawerFocus`), true, 'the list inside the side pane has the keyboard');
       const g = await titles();
       for (const want of ['ReplicaSets', 'Pods', 'ConfigMaps', 'Secrets', 'PersistentVolumeClaims', 'ServiceAccount', 'Services', 'Autoscaled by']) t.ok(g.includes(want), `group ${want} in ${g}`);

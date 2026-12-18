@@ -160,6 +160,15 @@ const kindKey = (k) => { // `kubectl get deployments.apps` and `get deployments`
 };
 const W = world();
 
+/* ===== shared fixture helper: several feature blocks add objects of the same kind (replicasets, jobs, cronjobs); merge by namespace/name instead of replacing the list ===== */
+const upsert = (key, ...objs) => {
+  W[key] = W[key] || [];
+  for (const o of objs) {
+    const i = W[key].findIndex((x) => x.metadata.name === o.metadata.name && x.metadata.namespace === o.metadata.namespace);
+    if (i >= 0) W[key][i] = { ...W[key][i], ...o, metadata: { ...W[key][i].metadata, ...o.metadata }, spec: { ...W[key][i].spec, ...o.spec } };
+    else W[key].push(o);
+  }
+};
 /* ===== merged multi-pod logs fixtures (suite 18) ===== */
 const sel = (o, labels) => { o.spec = { ...(o.spec || {}), selector: { matchLabels: labels } }; return o; };
 const wl = (ns, name, labels, extra = {}) => sel({ metadata: { name, namespace: ns, creationTimestamp: ago(400), ...extra }, spec: {}, status: {} }, labels);
@@ -167,11 +176,11 @@ const appOf = (podPrefix) => W.pods.find((p) => p.metadata.name.startsWith(podPr
 W.deployments.filter((d) => ['checkout-api', 'metrics-agent'].includes(d.metadata.name)).forEach((d) => sel(d, { app: appOf(d.metadata.name) })); // pods: 2 with sidecars / 3 plain
 W.services.filter((x) => x.metadata.name === 'checkout-api').forEach((x) => { x.spec.selector = { app: 'checkout-api' }; });
 W.daemonsets = [wl('batch', 'batch-worker', { app: appOf('batch-worker') })]; // 150 pods: over the fan-out cap
-W.replicasets = [wl('checkout', 'evil-rs', { app: 'x,tier=y' })]; // a selector value that is not a valid label value
+upsert('replicasets', wl('checkout', 'evil-rs', { app: 'x,tier=y' })); // a selector value that is not a valid label value
 const backupPod = W.pods.find((p) => p.metadata.name === 'nightly-backup-28391');
 backupPod.metadata.ownerReferences = [{ kind: 'Job', name: 'nightly-backup-28391' }]; backupPod.metadata.labels['job-name'] = 'nightly-backup-28391';
-W.jobs = [{ ...wl('payments', 'nightly-backup-28391', { 'job-name': 'nightly-backup-28391' }), }]; W.jobs[0].metadata.ownerReferences = [{ kind: 'CronJob', name: 'nightly-backup' }];
-W.cronjobs = [{ metadata: { name: 'nightly-backup', namespace: 'payments', creationTimestamp: ago(900) }, spec: { schedule: '0 2 * * *' }, status: {} }];
+upsert('jobs', { ...wl('payments', 'nightly-backup-28391', { 'job-name': 'nightly-backup-28391' }) }); W.jobs.find((j) => j.metadata.name === 'nightly-backup-28391').metadata.ownerReferences = [{ kind: 'CronJob', name: 'nightly-backup' }];
+upsert('cronjobs', { metadata: { name: 'nightly-backup', namespace: 'payments', creationTimestamp: ago(900) }, spec: { schedule: '0 2 * * *' }, status: {} });
 // scale-up / rollout while following: the test drops marker files next to the fake log
 const MARK = (n) => LOG && fs.existsSync(LOG + '.' + n);
 if (MARK('newpod')) W.pods.push(pod('monitoring', 'metrics-agent-3', {}));
@@ -181,7 +190,7 @@ if (MARK('droppod')) W.pods.splice(W.pods.findIndex((p) => p.metadata.name === '
   const gw = W.pods.find((p) => p.metadata.name === 'payments-gateway-5c7d-abc12');
   gw.metadata.ownerReferences = [{ apiVersion: 'apps/v1', kind: 'ReplicaSet', name: 'payments-gateway-5c7d', controller: true }];
   gw.spec.containers[0].env.push({ name: 'API_TOKEN', value: 'tok-FAKE-1234' }, { name: 'REGION', value: 'east-1' });
-  W.replicasets = [{ metadata: { name: 'payments-gateway-5c7d', namespace: 'payments', creationTimestamp: ago(500), ownerReferences: [{ apiVersion: 'apps/v1', kind: 'Deployment', name: 'payments-gateway', controller: true }] }, spec: { replicas: 1, selector: { matchLabels: { app: 'payments-gateway' } } }, status: { replicas: 1, readyReplicas: 0 } }];
+  upsert('replicasets', { metadata: { name: 'payments-gateway-5c7d', namespace: 'payments', creationTimestamp: ago(500), ownerReferences: [{ apiVersion: 'apps/v1', kind: 'Deployment', name: 'payments-gateway', controller: true }] }, spec: { replicas: 1, selector: { matchLabels: { app: 'payments-gateway' } } }, status: { replicas: 1, readyReplicas: 0 } });
   W.deployments.find((d) => d.metadata.name === 'payments-gateway').spec.selector = { matchLabels: { app: 'payments-gateway' } };
   W.events.push({ metadata: { name: 'ev-other', namespace: 'payments', creationTimestamp: ago(0.1) }, type: 'Normal', reason: 'Scheduled', message: 'unrelated object event', involvedObject: { kind: 'Pod', name: 'payments-ledger-0' }, count: 1, lastTimestamp: ago(0.1) });
 }
@@ -208,7 +217,7 @@ argoAnn(byName(W['sealedsecrets.bitnami.com'], 'api-keys'), 'payments:bitnami.co
   find('deployments', 'checkout', 'checkout-api').spec.template = { metadata: { labels: { app: 'checkout-api' } }, spec: {
     serviceAccountName: 'checkout-sa', containers: [{ name: 'app', image: 'registry.example.com/app:1.4.2', envFrom: [{ configMapRef: { name: 'app-config' } }], env: [{ name: 'DB_PASSWORD', valueFrom: { secretKeyRef: { name: 'db-credentials', key: 'password' } } }] }],
     volumes: [{ name: 'cache', persistentVolumeClaim: { claimName: 'checkout-cache' } }] } };
-  W.replicasets = [{ kind: 'ReplicaSet', metadata: { name: 'checkout-api-7d9f8b6c4', namespace: 'checkout', uid: 'uid-rs-checkout-api', creationTimestamp: ago(400), ownerReferences: own('Deployment', 'checkout-api', 'uid-dep-checkout-api') }, spec: { replicas: 2 }, status: { replicas: 2, readyReplicas: 2 } }];
+  upsert('replicasets', { kind: 'ReplicaSet', metadata: { name: 'checkout-api-7d9f8b6c4', namespace: 'checkout', uid: 'uid-rs-checkout-api', creationTimestamp: ago(400), ownerReferences: own('Deployment', 'checkout-api', 'uid-dep-checkout-api') }, spec: { replicas: 2 }, status: { replicas: 2, readyReplicas: 2 } });
   for (const p of W.pods.filter((x) => x.metadata.namespace === 'checkout' && x.metadata.name.startsWith('checkout-api-'))) {
     p.metadata.ownerReferences = own('ReplicaSet', 'checkout-api-7d9f8b6c4', 'uid-rs-checkout-api'); p.metadata.uid = `uid-pod-${p.metadata.name}`;
     p.spec.nodeName = NODE; p.spec.serviceAccountName = 'checkout-sa';
@@ -227,8 +236,8 @@ argoAnn(byName(W['sealedsecrets.bitnami.com'], 'api-keys'), 'payments:bitnami.co
   uid(find('statefulsets', 'checkout', 'redis-ha-server'), 'uid-sts-redis').kind = 'StatefulSet';
   for (const p of W.pods.filter((x) => x.metadata.name.startsWith('redis-ha-server-'))) { p.metadata.ownerReferences = own('StatefulSet', 'redis-ha-server', 'uid-sts-redis'); p.metadata.uid = `uid-pod-${p.metadata.name}`; }
   // nightly-backup: CronJob -> Job -> pod
-  W.cronjobs = [{ kind: 'CronJob', metadata: { name: 'nightly-backup', namespace: 'payments', uid: 'uid-cj-backup', creationTimestamp: ago(900) }, spec: { schedule: '0 2 * * *', jobTemplate: { spec: { template: { spec: { containers: [{ name: 'backup', image: 'registry.example.com/backup:1' }] } } } } } }];
-  W.jobs = [{ kind: 'Job', metadata: { name: 'nightly-backup-28391', namespace: 'payments', uid: 'uid-job-backup', creationTimestamp: ago(3), ownerReferences: own('CronJob', 'nightly-backup', 'uid-cj-backup', 'batch/v1') }, status: { succeeded: 1 } }];
+  upsert('cronjobs', { kind: 'CronJob', metadata: { name: 'nightly-backup', namespace: 'payments', uid: 'uid-cj-backup', creationTimestamp: ago(900) }, spec: { schedule: '0 2 * * *', jobTemplate: { spec: { template: { spec: { containers: [{ name: 'backup', image: 'registry.example.com/backup:1' }] } } } } } });
+  upsert('jobs', { kind: 'Job', metadata: { name: 'nightly-backup-28391', namespace: 'payments', uid: 'uid-job-backup', creationTimestamp: ago(3), ownerReferences: own('CronJob', 'nightly-backup', 'uid-cj-backup', 'batch/v1') }, status: { succeeded: 1 } });
   const bk = find('pods', 'payments', 'nightly-backup-28391'); bk.metadata.ownerReferences = own('Job', 'nightly-backup-28391', 'uid-job-backup', 'batch/v1'); bk.metadata.uid = 'uid-pod-backup';
   // a pod in another namespace on the same node (node -> pods across namespaces), payments-gateway behind its Service + HTTPRoute
   find('pods', 'payments', 'payments-ledger-0').spec.nodeName = NODE;
@@ -349,7 +358,7 @@ if (cmd === 'top') {
   return out(scoped(W.pods).map((p) => `${all ? p.metadata.namespace + ' ' : ''}${p.metadata.name} ${20 + (p.metadata.name.length * 3) % 400}m ${60 + (p.metadata.name.length * 7) % 900}Mi`).join('\n') + '\n');
 }
 
-if (cmd === 'logs' && args.includes('--tail=200')) { // merged multi-pod logs: one stream per pod/container, timestamps interleaved across pods
+if (cmd === 'logs' && args.includes('--tail=200') && !String(args[1]).startsWith('payments-gateway')) { // (Ask Lily also reads 200 lines, from the payments-gateway pod: it keeps the plain log stream) merged multi-pod logs: one stream per pod/container, timestamps interleaved across pods
   const pod = args[1], c = flag('-c') || '', follow = args.includes('-f');
   if (LOG) fs.appendFileSync(LOG + '.mlogs', process.pid + ' ' + pod + ' ' + c + '\n');
   let h = 0; for (const ch of pod + c) h = (h * 31 + ch.charCodeAt(0)) % 900;

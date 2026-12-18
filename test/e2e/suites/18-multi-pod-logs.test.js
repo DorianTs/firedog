@@ -20,7 +20,7 @@ module.exports = {
     await t.test('l on a Deployment opens one merged view of all its pods and containers', async () => {
       await select('deployments', 'checkout-api'); await t.key('l');
       await t.waitFor(`${P}.drawer && ${P}.drawer.tab === 'logs' && ${P}.ml && ${P}.ml.lines.length >= 24`, 15000, 'lines of 2 pods x 2 containers');
-      t.eq(await t.ev(`[...${P}.el.querySelectorAll('.dtabs button')].map(b => b.textContent).join()`), 'describe,yaml,logs');
+      t.eq(await t.ev(`[...${P}.el.querySelectorAll('.dtabs button')].map(b => b.textContent).join()`), 'describe,yaml,logs,related');
       const started = mlogs().filter((s, i, a) => a.findIndex((x) => x.pod === s.pod && x.c === s.c) === i).map((s) => `${s.pod}/${s.c}`).sort();
       t.eq(started, ['checkout-api-7d9f8b6c4-q8w1n/app', 'checkout-api-7d9f8b6c4-q8w1n/sidecar', 'checkout-api-7d9f8b6c4-x2k9p/app', 'checkout-api-7d9f8b6c4-x2k9p/sidecar'], 'one stream per container, resolved by main from the selector');
     });

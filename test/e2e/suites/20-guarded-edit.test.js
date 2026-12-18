@@ -56,7 +56,7 @@ module.exports = {
     await t.test('Review shows the server-side dry run as a diff and enables Apply; nothing is written', async () => {
       await edit('replicas: 2', 'replicas: 3'); t.eq(await t.ev(`${P}.$('.eRev').disabled`), false);
       await review();
-      t.ok(/^\+\s+"replicas": 3$/.test(await t.ev(`${P}.$('.ediff .d-add').textContent`)), 'the new value is an addition'); t.ok(/^-\s+"replicas": 2$/.test(await t.ev(`${P}.$('.ediff .d-del').textContent`)), 'the old one a removal');
+      t.ok(/^\+\s+"replicas": 3,?$/.test(await t.ev(`${P}.$('.ediff .d-add').textContent`)), 'the new value is an addition'); t.ok(/^-\s+"replicas": 2,?$/.test(await t.ev(`${P}.$('.ediff .d-del').textContent`)), 'the old one a removal');
       t.eq(await t.ev(`${P}.$('.eApp').disabled`), false); t.eq(dry().length, 1, 'one dry run'); t.eq(writes().length, 0, 'no real write yet');
       await t.screenshot('review-diff');
     });
