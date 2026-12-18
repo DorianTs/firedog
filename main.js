@@ -109,9 +109,9 @@ function strip(o) { // list views: the values never leave main at all
   if (o.metadata?.annotations) delete o.metadata.annotations[LAST_APPLIED];
 }
 
-function kubectl(args, { timeout = 30000, partial = false } = {}) {
+function kubectl(args, { timeout = 30000, partial = false, input } = {}) { // input: text written to kubectl's stdin (never part of the arguments)
   return new Promise((resolve, reject) => {
-    execFile('kubectl', args, { env: ENV, timeout, maxBuffer: 512 * 1024 * 1024 }, (err, stdout, stderr) => {
+    const child = execFile('kubectl', args, { env: ENV, timeout, maxBuffer: 512 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err && partial && stdout && stdout.trim()) return resolve(stdout); // e.g. api-resources: some aggregated APIs down, the rest is still useful
       if (err) {
         const lines = (stderr || err.message).trim().split('\n').filter((l) => !/^[EWI]\d{4} /.test(l));
@@ -123,6 +123,7 @@ function kubectl(args, { timeout = 30000, partial = false } = {}) {
       }
       resolve(stdout);
     });
+    if (input != null) { child.stdin.on('error', () => {}); child.stdin.end(input); }
   });
 }
 
@@ -264,6 +265,89 @@ ipcMain.handle('scale', wrap(async (ctx, ns, kind, name, n) => {
   if (!['deployments', 'statefulsets'].includes(kind)) throw new Error('not scalable');
   if (!Number.isInteger(n) || n < 0 || n > 1000) throw new Error('bad replica count');
   return kubectl(['scale', `${kind}/${name}`, `--replicas=${n}`, '--context', ctx, ...nsArgs(ns)]);
+}));
+
+// ---- guarded edit: dry-run + diff first, `replace` pinned to a resourceVersion, never for secret-like types ----
+// Why replace and not apply: the text the person reviewed is exactly what is stored (apply would merge it with last-applied state and
+// silently keep or drop fields), and the resourceVersion in the manifest makes the API server itself refuse a stale write.
+const EDIT_MAX = 1024 * 1024;
+const EDIT_CHANGED = 'This object changed since you opened it. Reload it to get the latest version. Nothing was applied.';
+function editableType(ctx, kind) {
+  if (sensitive(kind)) throw new Error('Secrets are not editable here');
+  const t = typeOf(ctx, kind);
+  if (t && t.sensitive) throw new Error('Secrets are not editable here');
+  if (t && !t.verbs.includes('update')) throw new Error(`${t.kind} objects cannot be edited`);
+}
+const topBlock = (text, key) => { // the indented lines under a top-level `key:` of kubectl's YAML (null when absent)
+  const lines = text.split('\n'), i = lines.indexOf(`${key}:`);
+  if (i < 0) return null;
+  let j = i + 1; while (j < lines.length && (lines[j] === '' || /^[\s-]/.test(lines[j]))) j++;
+  return lines.slice(i + 1, j);
+};
+const dropTop = (text, key) => { // remove a top-level block (status is read-only server state)
+  const out = []; let skip = false;
+  for (const l of text.split('\n')) {
+    if (l === `${key}:` || l.startsWith(`${key}: `)) { skip = true; continue; }
+    if (skip && (l === '' || /^[\s-]/.test(l))) continue;
+    skip = false; out.push(l);
+  }
+  return out.join('\n');
+};
+const manifestRv = (text) => {
+  const hits = (topBlock(text, 'metadata') || []).filter((l) => /^ {2}resourceVersion:/.test(l));
+  return hits.length === 1 ? hits[0].replace(/^ {2}resourceVersion:\s*/, '').replace(/^["']|["']$/g, '').trim() : null;
+};
+function editView(o) { // canonical text used for the diff: no status, no bookkeeping that changes on every write, keys sorted
+  const c = JSON.parse(JSON.stringify(o)); delete c.status;
+  if (c.metadata) for (const k of ['managedFields', 'resourceVersion', 'generation']) delete c.metadata[k];
+  const sort = (v) => (Array.isArray(v) ? v.map(sort) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sort(v[k])])) : v);
+  return JSON.stringify(sort(c), null, 2);
+}
+const idOf = (o) => [o?.apiVersion, o?.kind, o?.metadata?.name, o?.metadata?.namespace || ''];
+const editFail = (e) => new Error(/Conflict|has been modified|Precondition failed/i.test(e.message) ? EDIT_CHANGED : e.message);
+
+ipcMain.handle('edit:load', wrap(async (ctx, ns, kind, name) => {
+  await checkKind(ctx, ns, kind, name);
+  editableType(ctx, kind);
+  const text = dropTop((await kubectl(['get', kind, name, '--context', ctx, ...nsArgs(ns), '-o', 'yaml'])).replace(/\r\n/g, '\n'), 'status');
+  const k = /^kind:\s*(\S+)/m.exec(text);
+  if (!k || SENSITIVE_KIND.test(k[1])) throw new Error('Secrets are not editable here');
+  if (Buffer.byteLength(text) > EDIT_MAX) throw new Error('This object is too large to edit here (limit 1 MB)');
+  if (manifestRv(text) === null) throw new Error('The server returned no resourceVersion, so this object cannot be edited safely');
+  return { text };
+}));
+
+// Everything that must hold before the real write. The dry run is repeated inside apply, so a page can never skip it.
+async function editCheck(ctx, ns, kind, name, text) {
+  await checkKind(ctx, ns, kind, name);
+  editableType(ctx, kind);
+  if (typeof text !== 'string' || !text.trim()) throw new Error('The manifest is empty');
+  if (Buffer.byteLength(text) > EDIT_MAX) throw new Error('The manifest is larger than 1 MB');
+  if (text.includes('\0')) throw new Error('The manifest contains binary data');
+  text = text.replace(/\r\n/g, '\n');
+  if (/^(---|\.\.\.)\s*$/m.test(text.replace(/^---[ \t]*\n/, ''))) throw new Error('Only one document is allowed (remove the --- separators)');
+  const ref = ['--context', ctx, ...nsArgs(ns)];
+  const cur = JSON.parse(await kubectl(['get', kind, name, ...ref, '-o', 'json']));
+  if (SENSITIVE_KIND.test(cur.kind || '')) throw new Error('Secrets are not editable here');
+  if ((cur.metadata?.namespace || '') !== (ns && ns !== '_all' ? ns : '')) throw new Error('namespace mismatch');
+  const rv = manifestRv(text);
+  if (rv === null) throw new Error('Keep the metadata.resourceVersion line as it is: it is how Firedog notices that someone else changed the object');
+  if (rv !== cur.metadata.resourceVersion) throw new Error(EDIT_CHANGED);
+  let after;
+  try { after = JSON.parse(await kubectl(['replace', '-f', '-', '--dry-run=server', '-o', 'json', ...ref], { input: text, timeout: 60000 })); }
+  catch (e) { throw editFail(e); }
+  if (JSON.stringify(idOf(after)) !== JSON.stringify(idOf(cur))) throw new Error('The edit changes apiVersion, kind, name or namespace, which would touch a different object. Refused.');
+  return { cur, after, text };
+}
+ipcMain.handle('edit:review', wrap(async (ctx, ns, kind, name, text) => {
+  const { cur, after } = await editCheck(ctx, ns, kind, name, text);
+  return { before: editView(cur), after: editView(after) };
+}));
+ipcMain.handle('edit:apply', wrap(async (ctx, ns, kind, name, text) => {
+  const { cur, text: clean } = await editCheck(ctx, ns, kind, name, text);
+  try { await kubectl(['replace', '-f', '-', '-o', 'json', '--context', ctx, ...nsArgs(ns)], { input: clean, timeout: 60000 }); }
+  catch (e) { throw editFail(e); }
+  return { message: `${cur.kind} ${name} updated` };
 }));
 
 // ---- the app used to be called Ember: carry its saved panes / usage order over to the new settings folder once ----

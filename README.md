@@ -81,6 +81,7 @@ Open it, pick a cluster in the sidebar, and press `:` to jump to any resource. P
 | `s` | shell into a container (pods) · scale (deployments) |
 | `x` | decode a secret (Secrets view) |
 | `r` · `Ctrl+D` | rolling restart · delete (both ask first) |
+| `e` | edit the resource (also the **Edit** button): review a server-side dry run and diff, then confirm; never for secrets |
 | `a` | ask Claude about the marked text |
 | `⌘D` · `⇧⌘D` · `⌘W` | new pane beside · below · close |
 | `⌘[` `⌘]` | focus the pane to the left / right |
@@ -95,6 +96,7 @@ Settings (open panes, layout, which clusters you use most) live in `~/Library/Ap
 
 * Firedog runs *your* `kubectl` with *your* credentials, locally. It has no server and sends no telemetry.
 * Secret values are stripped from lists and YAML. They are only decoded on `x`, held in memory, and dropped when you leave the view.
+* **Edit** (`e`) is guarded: the manifest is dry-run on the server and shown as a diff before anything is written; the write is a `replace` pinned to the `resourceVersion` you opened (a change by someone else is refused), it can never change apiVersion, kind, name or namespace, and production clusters and cluster-critical types ask you to type the object's name. Secrets and secret-like types are not editable.
 * "Ask Claude" sends **only the text you marked** (plus the cluster/namespace/resource name) to your local `claude` CLI, started with no tools and no cluster access. It is never used on decoded secrets.
 
 ## Build from source
