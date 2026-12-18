@@ -197,6 +197,45 @@ argoAnn(byName(W.services, 'checkout-api'), 'checkout:/Service:checkout/checkout
 argoAnn(byName(W.clusterroles, 'fake-reader'), 'platform:rbac.authorization.k8s.io/ClusterRole:/fake-reader'); // cluster-scoped: empty namespace
 argoAnn(byName(W['sealedsecrets.bitnami.com'], 'api-keys'), 'payments:bitnami.com/SealedSecret:payments/api-keys'); // secret-like kind keeps its annotations
 // ---- END argocd fixtures ----
+/* ===== BEGIN related-resources fixtures (suite 17): ownerReferences, selectors, volumes, an ingress, an HPA, a PVC/PV pair ===== */
+(function relatedFixtures() {
+  const NODE = 'ip-10-0-1-10.ec2.internal';
+  const find = (kind, ns, name) => W[kind].find((o) => o.metadata.name === name && o.metadata.namespace === ns);
+  const own = (kind, name, uid, apiVersion = 'apps/v1') => [{ apiVersion, kind, name, uid, controller: true }];
+  const uid = (o, id) => { o.metadata.uid = id; return o; };
+  // checkout-api: Deployment -> ReplicaSet -> 2 pods; selected by a Service, an Ingress and an HTTPRoute; scaled by an HPA
+  uid(find('deployments', 'checkout', 'checkout-api'), 'uid-dep-checkout-api').kind = 'Deployment';
+  find('deployments', 'checkout', 'checkout-api').spec.template = { metadata: { labels: { app: 'checkout-api' } }, spec: {
+    serviceAccountName: 'checkout-sa', containers: [{ name: 'app', image: 'registry.example.com/app:1.4.2', envFrom: [{ configMapRef: { name: 'app-config' } }], env: [{ name: 'DB_PASSWORD', valueFrom: { secretKeyRef: { name: 'db-credentials', key: 'password' } } }] }],
+    volumes: [{ name: 'cache', persistentVolumeClaim: { claimName: 'checkout-cache' } }] } };
+  W.replicasets = [{ kind: 'ReplicaSet', metadata: { name: 'checkout-api-7d9f8b6c4', namespace: 'checkout', uid: 'uid-rs-checkout-api', creationTimestamp: ago(400), ownerReferences: own('Deployment', 'checkout-api', 'uid-dep-checkout-api') }, spec: { replicas: 2 }, status: { replicas: 2, readyReplicas: 2 } }];
+  for (const p of W.pods.filter((x) => x.metadata.namespace === 'checkout' && x.metadata.name.startsWith('checkout-api-'))) {
+    p.metadata.ownerReferences = own('ReplicaSet', 'checkout-api-7d9f8b6c4', 'uid-rs-checkout-api'); p.metadata.uid = `uid-pod-${p.metadata.name}`;
+    p.spec.nodeName = NODE; p.spec.serviceAccountName = 'checkout-sa';
+    p.spec.volumes = [{ name: 'cfg', configMap: { name: 'app-config' } }, { name: 'cache', persistentVolumeClaim: { claimName: 'checkout-cache' } }];
+  }
+  W.services.find((s) => s.metadata.name === 'checkout-api').spec.selector = { app: 'checkout-api' };
+  W.services.find((s) => s.metadata.name === 'redis-ha').spec.selector = { app: 'redis-ha' };
+  W.services.find((s) => s.metadata.name === 'payments-gateway').spec.selector = { app: 'payments-gateway' };
+  W.endpoints.find((e) => e.metadata.name === 'checkout-api').subsets = [{ addresses: [{ ip: '10.0.1.1' }, { ip: '10.0.1.2' }], notReadyAddresses: [] }];
+  W.ingresses = [{ metadata: { name: 'shop', namespace: 'checkout', creationTimestamp: ago(700) }, spec: { tls: [{ secretName: 'shop-tls-secret', hosts: ['shop.example.com'] }], rules: [{ host: 'shop.example.com', http: { paths: [{ path: '/', backend: { service: { name: 'checkout-api', port: { number: 80 } } } }, { path: '/legacy', backend: { service: { name: 'legacy-gone', port: { number: 80 } } } }] } }] } }];
+  W.horizontalpodautoscalers = [{ metadata: { name: 'checkout-api', namespace: 'checkout', creationTimestamp: ago(600) }, spec: { scaleTargetRef: { apiVersion: 'apps/v1', kind: 'Deployment', name: 'checkout-api' }, minReplicas: 2, maxReplicas: 6 }, status: { currentReplicas: 2, desiredReplicas: 2 } }];
+  W.serviceaccounts = [{ metadata: { name: 'checkout-sa', namespace: 'checkout', creationTimestamp: ago(900) } }];
+  W.persistentvolumeclaims = [{ metadata: { name: 'checkout-cache', namespace: 'checkout', creationTimestamp: ago(900) }, spec: { volumeName: 'pv-checkout-cache' }, status: { phase: 'Bound' } }];
+  W.persistentvolumes = [{ metadata: { name: 'pv-checkout-cache', creationTimestamp: ago(900) }, spec: { claimRef: { namespace: 'checkout', name: 'checkout-cache' } }, status: { phase: 'Bound' } }];
+  // redis-ha: StatefulSet -> 3 pods, selected by the redis-ha Service
+  uid(find('statefulsets', 'checkout', 'redis-ha-server'), 'uid-sts-redis').kind = 'StatefulSet';
+  for (const p of W.pods.filter((x) => x.metadata.name.startsWith('redis-ha-server-'))) { p.metadata.ownerReferences = own('StatefulSet', 'redis-ha-server', 'uid-sts-redis'); p.metadata.uid = `uid-pod-${p.metadata.name}`; }
+  // nightly-backup: CronJob -> Job -> pod
+  W.cronjobs = [{ kind: 'CronJob', metadata: { name: 'nightly-backup', namespace: 'payments', uid: 'uid-cj-backup', creationTimestamp: ago(900) }, spec: { schedule: '0 2 * * *', jobTemplate: { spec: { template: { spec: { containers: [{ name: 'backup', image: 'registry.example.com/backup:1' }] } } } } } }];
+  W.jobs = [{ kind: 'Job', metadata: { name: 'nightly-backup-28391', namespace: 'payments', uid: 'uid-job-backup', creationTimestamp: ago(3), ownerReferences: own('CronJob', 'nightly-backup', 'uid-cj-backup', 'batch/v1') }, status: { succeeded: 1 } }];
+  const bk = find('pods', 'payments', 'nightly-backup-28391'); bk.metadata.ownerReferences = own('Job', 'nightly-backup-28391', 'uid-job-backup', 'batch/v1'); bk.metadata.uid = 'uid-pod-backup';
+  // a pod in another namespace on the same node (node -> pods across namespaces), payments-gateway behind its Service + HTTPRoute
+  find('pods', 'payments', 'payments-ledger-0').spec.nodeName = NODE;
+  find('pods', 'payments', 'payments-gateway-5c7d-abc12').spec.nodeName = NODE;
+  W.configmaps.push({ metadata: { name: 'unused-config', namespace: 'checkout', creationTimestamp: ago(100) }, data: { k: 'v' } });
+})();
+/* ===== END related-resources fixtures ===== */
 
 /* ------------------------------------------------------------------ commands ------------- */
 const cmd = args[0] === '--context' ? args[2] : args[0]; // exec / logs put `--context <name>` first
@@ -228,7 +267,8 @@ if (cmd === 'get') {
   const name = args[2] && !args[2].startsWith('-') ? args[2] : null;
   const all = W[kind] || [];
   const nsArg = args.find((a) => a.startsWith('-n=')) ? args.find((a) => a.startsWith('-n=')).slice(3) : flag('-n');
-  const items = name ? all.filter((o) => o.metadata.name === name && (!nsArg || o.metadata.namespace === nsArg)) : scoped(all, kind);
+  const fieldSel = (flag('--field-selector') || '').match(/^spec\.nodeName=(.+)$/); // related-resources suite: pods on a node
+  const items = name ? all.filter((o) => o.metadata.name === name && (!nsArg || o.metadata.namespace === nsArg)) : scoped(all, kind).filter((o) => !fieldSel || o.spec?.nodeName === fieldSel[1]);
   /* Ask Lily: honour -l and --field-selector involvedObject.name=...,involvedObject.kind=... */
   const fsel = flag('--field-selector'), sel = flag('-l');
   const byField = fsel ? items.filter((o) => fsel.split(',').every((kv) => { const [k, v] = kv.split('='); return k === 'involvedObject.name' ? o.involvedObject?.name === v : k === 'involvedObject.kind' ? o.involvedObject?.kind === v : true; })) : items;

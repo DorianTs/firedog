@@ -10,7 +10,7 @@ module.exports = {
     await t.test('Enter opens Describe first and moves inside the side pane', async () => {
       await t.key('Enter'); await loadedBody(); const s = await S();
       t.eq(s.tab, 'describe', 'describe, not yaml, is the first view'); t.ok(s.focus && s.focusClass, 'the pane has the keyboard');
-      t.eq(await t.ev(`[...${P}.el.querySelectorAll('.dtabs button')].map(b => b.textContent).join()`), 'describe,yaml,logs', 'describe comes before yaml; workloads also get merged logs');
+      t.eq(await t.ev(`[...${P}.el.querySelectorAll('.dtabs button')].map(b => b.textContent).join()`), 'describe,yaml,logs,related', 'describe comes before yaml; workloads also get merged logs');
     });
     await t.test('arrow keys scroll the document and never jump between resources', async () => {
       const a = await S(); t.ok(a.max > 200, 'the document is long enough to scroll');

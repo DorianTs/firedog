@@ -450,7 +450,7 @@ class Pane {
     this.$('.kindchip').onclick = () => openBar(':');
     this.$('.twrap').addEventListener('mousedown', () => { if (this.drawerFocus) this.setDrawerFocus(false); });
     this.$('.drawer').addEventListener('mousedown', () => { if (this.drawer && this.drawer.tab !== 'shell') this.setDrawerFocus(true); });
-    initPaneDrag(this);
+    initPaneDrag(this); wireRelated(this);
     this.$('.dcont').onclick = (e) => {
       const b = e.target.closest('button[data-a]');
       if (!b) { const card = e.target.closest('.ccard'); if (card && !window.getSelection().toString()) { this.contSel = +card.dataset.i; this.setDrawerFocus(true); this.renderContainers(true); } return; }
@@ -685,6 +685,7 @@ class Pane {
     this.$('.dsub').textContent = `${k.label}${ns ? ' · ' + ns : ''} · ${this.ctx}`;
     argoPaint(this);
     const tabs = isPod ? ['containers', 'describe', 'yaml', 'logs', 'shell'] : this.kind === 'secrets' ? ['describe', 'yaml', 'decoded'] : this.k.sensitive ? ['yaml'] : WORKLOAD_LOG_KINDS.has(this.kind) ? ['describe', 'yaml', 'logs'] : ['describe', 'yaml'];
+    tabs.push('related');
     this.$('.dtabs').innerHTML = tabs.map((t) => `<button data-t="${t}" class="${t === tab ? 'on' : ''}">${t}</button>`).join('');
     this.$('.dtools').innerHTML = '';
     if (!this.canFind()) this.find.open = false;
@@ -693,6 +694,8 @@ class Pane {
     this.showView(tab === 'containers' ? 'cont' : tab === 'shell' ? 'term' : 'text');
     const bd = this.$('.dbody'); if (tab === 'decoded' || this.k.sensitive) bd.setAttribute('data-secret', '1'); else bd.removeAttribute('data-secret'); // secret-like types stay out of Ask Claude too
     if (tab !== 'decoded') this.decoded = null; // decoded values never outlive their view
+    this.$('.drawer').classList.toggle('rel', tab === 'related');
+    if (tab === 'related') return this.openRelated();
     if (tab === 'containers') return this.renderContainers();
     if (tab === 'shell') return this.openShell();
     if (tab === 'decoded') return this.openDecoded();
@@ -771,6 +774,7 @@ class Pane {
   drawerKey(e, gArmed) { // keys while the side pane has focus -> true when handled
     const d = this.drawer; if (!d) return false;
     if (d.tab === 'containers') return this.containerKey(e);
+    if (d.tab === 'related') return this.relKey(e);
     if (!['yaml', 'describe', 'logs', 'decoded'].includes(d.tab)) return false;
     const body = this.$('.dbody'), line = 44, page = Math.max(120, body.clientHeight * 0.9);
     const follow = (on) => { if (d.tab === 'logs') { this.logFollow = on; this.$('.lgF')?.classList.toggle('on', on); } }; // scrolling up in live logs stops auto-follow
@@ -820,6 +824,87 @@ class Pane {
         `</div>`;
     }).join('') || '<div class="muted">No containers.</div>');
     if (scroll) el.querySelector('.ccard.sel')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  /* ---- related resources (X): what is this object connected to? resolved in main.js, shown as a keyboard-navigable list ---- */
+  relOpen() { // X / the header button: open the "related" tab of the selected row and step into it
+    if (!this.cur()) return toast('Select a resource first');
+    if (this.k.isApiList) return toast('Open a resource type first (Enter), then press X on one of its objects');
+    this.openAndFocus('related'); this.renderRelated(true);
+  }
+  openRelated() {
+    const d = this.drawer, r = this.rel;
+    this.$('.dtools').innerHTML = '<button class="relR" title="Reload the relations">↻ Refresh</button><button class="relB" title="Back to the object you came from (Backspace)">← Back</button><span class="hint">↑ ↓ pick · ↵ jump to it · ⌫ back · ← close</span>';
+    this.$('.relR').onclick = () => this.relLoad(true);
+    this.$('.relB').onclick = () => this.relBackGo();
+    if (r && r.d.name === d.name && r.d.ns === d.ns && r.d.kind === d.kind && r.data && Date.now() - r.ts < 15000) return this.renderRelated(true); // same object, fresh enough: no new kubectl calls while arrowing around
+    this.rel = { d, data: null, error: null, sel: 0, flat: [], ts: 0 };
+    this.relLoad();
+  }
+  relLoad(now) {
+    const d = this.drawer, rel = this.rel; if (!d || !rel) return;
+    rel.data = null; rel.error = null; this.renderRelated();
+    clearTimeout(this.relT); // moving through the list must not fire a burst of lookups
+    this.relT = setTimeout(async () => {
+      const r = await kube.related(this.ctx, d.ns || '', d.kind, d.name);
+      if (this.rel !== rel) return;
+      if (r.ok) { rel.data = r.data; rel.flat = r.data.groups.flatMap((g) => g.items); rel.ts = Date.now(); } else rel.error = r.error;
+      this.renderRelated(true);
+    }, now ? 0 : 250);
+  }
+  renderRelated(scroll) {
+    const el = this.$('.drel'), r = this.rel, focus = this.drawerFocus; if (!r) return;
+    const hint = focus ? '↑ ↓ pick · ↵ jump to it · ⌫ back · ← back to the list' : 'press → to pick a related object with the keyboard, then ↵ to jump to it';
+    r.sel = Math.max(0, Math.min(r.flat.length - 1, r.sel));
+    if (r.error) { el.innerHTML = `<div class="chint">${hint}</div><div class="rempty error">${esc(r.error)}</div>`; return; }
+    if (!r.data) { el.innerHTML = '<div class="rempty muted">Looking for related resources…</div>'; return; }
+    const label = (id) => KIND[id]?.label || DYN[id]?.label || id.split('.')[0];
+    let i = 0;
+    const groups = r.data.groups.map((g) => `<div class="rgroup"><div class="rtitle">${esc(g.title)} <small>${g.total}</small></div>` + g.items.map((e) => {
+      const idx = i++, b = e.pod ? podStatus(e.pod) : e.badge;
+      return `<div class="rrow${focus && idx === r.sel ? ' sel' : ''}" data-i="${idx}" title="Jump to ${esc(label(e.kind))} ${esc(e.name)}"><span class="rkind">${esc(label(e.kind))}</span><span class="rname">${esc(e.name)}</span>` +
+        `${e.ns && e.ns !== r.d.ns ? `<span class="rns">${esc(e.ns)}</span>` : ''}${b ? pill(b[0], b[1]) : ''}<span class="rgo">↵</span></div>`;
+    }).join('') + (g.total > g.items.length ? `<div class="rmore muted">+ ${g.total - g.items.length} more not shown</div>` : '') + '</div>').join('');
+    el.innerHTML = `<div class="chint">${hint}</div>` + (groups || `<div class="rempty muted">No related resources found for <b>${esc(r.d.name)}</b>: nothing owns it, uses it or points at it.</div>`);
+    if (scroll) el.querySelector('.rrow.sel')?.scrollIntoView({ block: 'nearest' });
+  }
+  relKey(e) { // keys while the related list has focus -> true when handled
+    const r = this.rel; if (!r) return false;
+    const to = (x) => { r.sel = Math.max(0, Math.min(r.flat.length - 1, x)); this.renderRelated(true); };
+    switch (e.key) {
+      case 'ArrowDown': case 'j': to(r.sel + 1); return true;
+      case 'ArrowUp': case 'k': to(r.sel - 1); return true;
+      case 'Home': to(0); return true;
+      case 'End': case 'G': to(r.flat.length - 1); return true;
+      case 'Enter': { const t = r.flat[r.sel]; if (t) this.relJump(t); return true; }
+      case 'Backspace': case 'b': this.relBackGo(); return true;
+      case 'X': this.relLoad(true); return true;
+      case 'ArrowLeft': case 'h': case 'Escape': this.closeDrawer(); return true;
+      default: return false;
+    }
+  }
+  async relJump(e, back) { // open the related object in this pane: its kind, its namespace, the row selected
+    const d = this.drawer, ctx = this.ctx;
+    const id = APP.api[ctx]?.claim?.get(e.kind) || e.kind;
+    if (!isAvail(ctx, id)) return toast(`${id.split('.')[0]} isn't available on this cluster`, true);
+    const kd = kindOf(id);
+    if (!back && d) (this.relBack = this.relBack || []).push({ ctx, kind: this.kind, ns: this.ns, name: d.name, dns: d.ns });
+    if (!kd.cluster && e.ns && this.ns !== '_all' && this.ns !== e.ns) this.ns = e.ns; // another namespace: follow it (all-namespaces stays as it is)
+    if (back && back.ns && !kd.cluster) this.ns = back.ns;
+    this.setKind(id);
+    const t0 = Date.now();
+    while ((this.loading || this.kind !== id) && this.ctx === ctx && Date.now() - t0 < 20000) await new Promise((r) => setTimeout(r, 60));
+    if (this.ctx !== ctx || this.kind !== id) return;
+    this.filter = e.name; this.sel = 0; this.renderHead(); this.render();
+    const idx = this.rows.findIndex((o) => m(o).name === e.name && (!m(o).namespace || !e.ns || m(o).namespace === e.ns));
+    if (idx < 0) return toast(`${kd.label} ${e.name} was not found (deleted, or not allowed to list)`, true);
+    this.sel = idx; this.render(); this.$('tbody tr.sel')?.scrollIntoView({ block: 'nearest' });
+    this.openAndFocus('related'); this.renderRelated(true);
+  }
+  relBackGo() {
+    const b = (this.relBack || []).pop();
+    if (!b || b.ctx !== this.ctx) { this.relBack = []; return toast('Nothing to go back to'); }
+    this.relJump({ kind: b.kind, ns: b.dns, name: b.name }, b);
   }
 
   /* ---- shell: kubectl exec -it over a real pty, rendered by xterm.js ---- */
@@ -1126,6 +1211,20 @@ class Pane {
 }
 
 const TILES = { ok: { label: 'healthy' }, warn: { label: 'pending/starting' }, bad: { label: 'failing' }, restarts: { label: 'restarts' } };
+
+// Related resources: the side-pane view and the always-visible header button are created here, so the shared pane template stays untouched.
+function wireRelated(pane) {
+  const host = document.createElement('div'); host.className = 'drel';
+  pane.$('.dcont').after(host);
+  host.onclick = (e) => {
+    const row = e.target.closest('.rrow'); if (!row || window.getSelection().toString() || !pane.rel) return;
+    pane.rel.sel = +row.dataset.i; pane.setDrawerFocus(true); pane.relJump(pane.rel.flat[pane.rel.sel]);
+  };
+  const b = document.createElement('button'); b.className = 'relbtn'; b.textContent = '⎇ Related';
+  b.title = 'What is the selected resource connected to? Owners, children, services, config, nodes … (X)';
+  b.onclick = () => pane.relOpen();
+  pane.$('.prow2').append(b);
+}
 
 function colorYaml(t) {
   return esc(t).split('\n').map((l) => {
@@ -1436,6 +1535,7 @@ function help() {
     S('Navigate'), [':', 'jump to any resource type the cluster serves (po, deploy, svc, ep, pdb, role, httproute, certificate…)'], [':api', 'browse every resource type of the cluster: Enter opens one'], [':ctx  or  :context', 'switch cluster context for this pane'], [':ns', 'namespaces view  ·  ":ns name" switches namespace'],
     ['/', 'filter rows (prefix ! to invert)'], ['↑ ↓  /  j k', 'move selection'], ['Enter', 'open (pod → containers, namespace → its pods, CRD → its resources, else describe)'], ['→  (on a resource)', 'open the side pane and step into it: ↑ ↓ scroll the document (or pick a container on pods), ← close it and go back to the list'], ['Esc', 'close / clear filters'],
     S('Inspect'), ['/  or  ⌘F', 'find inside the open YAML / describe / logs view'], ['↵  ⇧↵  ·  n  N  ·  ⌘G  ⌘⇧G', 'next / previous match'], ['d', 'describe'], ['y', 'YAML'], ['c', 'containers of the pod'], ['x', 'decode a secret (Secrets view) · values stay on screen, never sent to Claude'], ['s', 'shell into a container (pods)  ·  scale (deployments)'], ['Ctrl+D', 'in the shell: exit and return to the containers (every key goes to the shell)'], ['l', 'logs (pods)  ·  on a deployment, statefulset, daemonset, replicaset, job, cronjob or service: one merged, colour-coded stream of its newest 20 pods (click a pod chip to hide it)'], ['a', 'ask Claude about the marked text'], ['o', 'open the resource\'s ArgoCD application in the browser (needs the argocd.argoproj.io/tracking-id annotation)  ·  :argocd sets the ArgoCD addresses'], ['⇧A', 'ask Lily about the selected resource (collects YAML, describe, events, owners, logs; shows what it gathered first)'], ['✦ Summarize', 'in the logs tab: Lily groups repeated lines and lists error classes'], ['s', 'scale'], ['r', 'rolling restart'], ['Ctrl+D', 'delete (in the list)'],
+    S('Related resources'), ['X  (or the ⎇ Related button)', 'what is the selected resource connected to? owners, children, services / ingresses / routes, config it uses, node, volumes, autoscaler. ↑ ↓ pick, ↵ jumps to it (any kind, any namespace), ⌫ goes back'],
     S('Panes'), ['⇧⌘A', 'link / unlink all panes: a resource jump (:po, :deploy …) then applies to every pane; cluster, namespace and filters stay per pane'], ['⌘D', 'new pane beside (to the right, copies the current scope)'], ['⇧⌘D', 'new pane below'], ['⌘W', 'close pane'], ['drag a pane header', 'move it: drop on an edge to split there, in the middle to swap'], ['drag a divider', 'resize panes'], ['⌘]', 'focus pane to the right'], ['⌘[', 'focus pane to the left'], ['click a tile', 'filter pods; click several to combine'], ['click the resource chip', 'same as :  (jump to a resource)'],
   ].map((r) => (typeof r === 'string' ? r : R(r))).join('');
   modal(`<h3>Firedog shortcuts</h3><table>${rows}</table><div class="row"><button id="mNo" class="primary">Got it</button></div>`, (c) => { const b = c.querySelector('#mNo'); b.onclick = () => closeModal(); b.focus(); });
@@ -1728,6 +1828,7 @@ document.addEventListener('keydown', (e) => {
     case 'd': p.openAndFocus('describe'); break;
     case 'l': p.openAndFocus('logs'); break;
     case 'c': p.openAndFocus('containers'); break;
+    case 'X': e.preventDefault(); p.relOpen(); break; // related resources (Shift+x)
     case 'a': e.preventDefault(); askShortcut(); break;
     case 'A': e.preventDefault(); openLily(p); break;
     case 'o': argoOpen(p); break;

@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('kube', {
   resources: call('resources'),
   crdcols: call('crdcols'),
   top: call('top'),
+  related: call('related'),
   yaml: call('yaml'),
   describe: call('describe'),
   secretDecode: call('secret:decode'),
