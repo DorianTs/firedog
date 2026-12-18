@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld('kube', {
   namespaces: call('namespaces'),
   list: call('list'),
   crds: call('crds'),
+  resources: call('resources'),
+  crdcols: call('crdcols'),
   top: call('top'),
   yaml: call('yaml'),
   describe: call('describe'),

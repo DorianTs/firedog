@@ -78,7 +78,7 @@ function world() {
   const svc = (ns, name, type = 'ClusterIP') => ({ metadata: { name, namespace: ns, creationTimestamp: ago(900) }, spec: { type, clusterIP: `172.20.${name.length}.${name.length * 3}`, ports: [{ port: 80, protocol: 'TCP' }] }, status: type === 'LoadBalancer' ? { loadBalancer: { ingress: [{ hostname: 'lb.example.com' }] } } : {} });
   const cond = (type, status) => ({ type, status, reason: type });
   const route = (ns, name, host, accepted = 'True') => ({ metadata: { name, namespace: ns, creationTimestamp: ago(2000) }, spec: { hostnames: [host], parentRefs: [{ name: 'main-gateway', namespace: 'default', sectionName: 'https' }], rules: [{ backendRefs: [{ name: name.replace('-route', ''), port: 8080 }] }] }, status: { parents: [{ conditions: [cond('Accepted', accepted), cond('ResolvedRefs', 'True')] }] } });
-  const secret = (ns, name) => ({ metadata: { name, namespace: ns, creationTimestamp: ago(3000) }, type: 'Opaque', data: { password: Buffer.from('hunter2-FAKE').toString('base64') } });
+  const secret = (ns, name) => ({ metadata: { name, namespace: ns, creationTimestamp: ago(3000), annotations: { 'kubectl.kubernetes.io/last-applied-configuration': '{"data":{"password":"aHVudGVyMi1GQUtF"}}' } }, type: 'Opaque', data: { password: Buffer.from('hunter2-FAKE').toString('base64') } });
   return {
     pods, namespaces: NAMESPACES.map((n) => ({ metadata: { name: n, creationTimestamp: ago(5000) }, status: { phase: 'Active' } })),
     deployments: [dep('checkout', 'checkout-api', 2, 2), dep('checkout', 'checkout-worker', 2, 1), dep('payments', 'payments-gateway', 1, 0), dep('payments', 'payments-ledger', 1, 1), dep('monitoring', 'metrics-agent', 3, 3), dep('kube-system', 'coredns', 2, 2)],
@@ -88,6 +88,17 @@ function world() {
     configmaps: [{ metadata: { name: 'app-config', namespace: 'checkout', creationTimestamp: ago(800) }, data: { a: '1', b: '2' } }],
     nodes: [{ metadata: { name: 'ip-10-0-1-10.ec2.internal', creationTimestamp: ago(2400), labels: { 'node.kubernetes.io/instance-type': 'm6g.xlarge', 'topology.kubernetes.io/zone': 'us-east-1a' } }, status: { conditions: [{ type: 'Ready', status: 'True' }], nodeInfo: { architecture: 'arm64', kubeletVersion: 'v1.30.1' } } }],
     events: [{ metadata: { name: 'ev1', namespace: 'payments', creationTimestamp: ago(0.2) }, type: 'Warning', reason: 'BackOff', message: 'Back-off restarting failed container', involvedObject: { kind: 'Pod', name: 'payments-gateway-5c7d-abc12' }, count: 14, lastTimestamp: ago(0.2) }],
+    endpoints: [{ metadata: { name: 'checkout-api', namespace: 'checkout', creationTimestamp: ago(900) } }, { metadata: { name: 'payments-gateway', namespace: 'payments', creationTimestamp: ago(900) } }],
+    roles: [{ metadata: { name: 'deployer', namespace: 'checkout', creationTimestamp: ago(700) } }],
+    clusterroles: [{ metadata: { name: 'fake-reader', creationTimestamp: ago(4000) } }, { metadata: { name: 'fake-admin', creationTimestamp: ago(4000) } }],
+    poddisruptionbudgets: [{ metadata: { name: 'checkout-api-pdb', namespace: 'checkout', creationTimestamp: ago(600) } }],
+    componentstatuses: [{ metadata: { name: 'etcd-0' } }],
+    'events.events.k8s.io': [{ metadata: { name: 'ev-new-1', namespace: 'payments', creationTimestamp: ago(0.3) } }],
+    'validatingwebhookconfigurations.admissionregistration.k8s.io': [{ metadata: { name: 'fake-validator', creationTimestamp: ago(3500) } }],
+    'sealedsecrets.bitnami.com': [{ metadata: { name: 'api-keys', namespace: 'payments', creationTimestamp: ago(1200), annotations: { 'kubectl.kubernetes.io/last-applied-configuration': '{"spec":{"encryptedData":{"token":"AgBy3i4OJSWK-FAKE-CIPHERTEXT"}}}' } }, spec: { encryptedData: { token: 'AgBy3i4OJSWK-FAKE-CIPHERTEXT' } } }],
+    'certificates.cert-manager.io': [
+      { metadata: { name: 'shop-tls', namespace: 'checkout', creationTimestamp: ago(2000) }, spec: { secretName: 'shop-tls-secret' }, status: { conditions: [{ type: 'Ready', status: 'True' }] } },
+      { metadata: { name: 'pay-tls', namespace: 'payments', creationTimestamp: ago(90) }, spec: { secretName: 'pay-tls-secret' }, status: { conditions: [{ type: 'Issuing', status: 'True' }, { type: 'Ready', status: 'False' }] } }],
     'httproutes.gateway.networking.k8s.io': [route('checkout', 'checkout-api-route', 'shop.example.com'), route('payments', 'payments-gateway-route', 'pay.example.com'), route('payments', 'ledger-route', 'ledger.example.com', 'False')],
     'gateways.gateway.networking.k8s.io': [{ metadata: { name: 'main-gateway', namespace: 'default', creationTimestamp: ago(3000) }, spec: { gatewayClassName: 'envoy', listeners: [{ name: 'https', port: 443, protocol: 'HTTPS' }] }, status: { addresses: [{ value: 'gw.example.com' }], conditions: [cond('Programmed', 'True')] } }],
     'gatewayclasses.gateway.networking.k8s.io': [{ metadata: { name: 'envoy', creationTimestamp: ago(3000) }, spec: { controllerName: 'gateway.envoyproxy.io/gatewayclass-controller' }, status: { conditions: [cond('Accepted', 'True')] } }],
@@ -100,6 +111,34 @@ const GATEWAY_CRDS = [
   ['securitypolicies.gateway.envoyproxy.io', 'gateway.envoyproxy.io', 'SecurityPolicy', 'securitypolicies', 'Namespaced'], ['backendtrafficpolicies.gateway.envoyproxy.io', 'gateway.envoyproxy.io', 'BackendTrafficPolicy', 'backendtrafficpolicies', 'Namespaced'],
 ];
 const OTHER_CRDS = [['certificates.cert-manager.io', 'cert-manager.io', 'Certificate', 'certificates', 'Namespaced']];
+
+/* what `kubectl api-resources --verbs=list -o wide` prints: [plural, short names, apiVersion, namespaced, kind, verbs?] (core first, then groups) */
+const ALL_VERBS = 'create delete deletecollection get list patch update watch';
+const API_ROWS = [
+  ['componentstatuses', 'cs', 'v1', false, 'ComponentStatus', 'get list'], ['configmaps', 'cm', 'v1', true, 'ConfigMap'], ['endpoints', 'ep', 'v1', true, 'Endpoints'], ['events', 'ev', 'v1', true, 'Event'],
+  ['namespaces', 'ns', 'v1', false, 'Namespace'], ['nodes', 'no', 'v1', false, 'Node'], ['persistentvolumeclaims', 'pvc', 'v1', true, 'PersistentVolumeClaim'],
+  ['persistentvolumes', 'pv', 'v1', false, 'PersistentVolume'], ['pods', 'po', 'v1', true, 'Pod', undefined, 'all'], ['secrets', '', 'v1', true, 'Secret'], ['serviceaccounts', 'sa', 'v1', true, 'ServiceAccount'], ['services', 'svc', 'v1', true, 'Service'],
+  ['validatingwebhookconfigurations', '', 'admissionregistration.k8s.io/v1', false, 'ValidatingWebhookConfiguration'],
+  ['customresourcedefinitions', 'crd,crds', 'apiextensions.k8s.io/v1', false, 'CustomResourceDefinition'],
+  ['daemonsets', 'ds', 'apps/v1', true, 'DaemonSet'], ['deployments', 'deploy', 'apps/v1', true, 'Deployment'], ['replicasets', 'rs', 'apps/v1', true, 'ReplicaSet'], ['statefulsets', 'sts', 'apps/v1', true, 'StatefulSet'],
+  ['horizontalpodautoscalers', 'hpa', 'autoscaling/v2', true, 'HorizontalPodAutoscaler'], ['cronjobs', 'cj', 'batch/v1', true, 'CronJob'], ['jobs', '', 'batch/v1', true, 'Job'],
+  ['sealedsecrets', '', 'bitnami.com/v1alpha1', true, 'SealedSecret'], ['certificates', 'cert,certs', 'cert-manager.io/v1', true, 'Certificate'],
+  ['events', 'ev', 'events.k8s.io/v1', true, 'Event'], ['ingresses', 'ing', 'networking.k8s.io/v1', true, 'Ingress'], ['networkpolicies', 'netpol', 'networking.k8s.io/v1', true, 'NetworkPolicy'],
+  ['poddisruptionbudgets', 'pdb', 'policy/v1', true, 'PodDisruptionBudget'],
+  ['clusterrolebindings', '', 'rbac.authorization.k8s.io/v1', false, 'ClusterRoleBinding'], ['clusterroles', '', 'rbac.authorization.k8s.io/v1', false, 'ClusterRole'],
+  ['rolebindings', '', 'rbac.authorization.k8s.io/v1', true, 'RoleBinding'], ['roles', '', 'rbac.authorization.k8s.io/v1', true, 'Role'], ['storageclasses', 'sc', 'storage.k8s.io/v1', false, 'StorageClass'],
+];
+function apiResourcesTable() {
+  const gw = NO_GATEWAY_CRDS.has(ctx) ? [] : GATEWAY_CRDS.map(([, group, kind, plural, scope]) => [plural, '', `${group}/v1`, scope === 'Namespaced', kind]);
+  const rows = [...API_ROWS, ...gw].map((r) => [r[0], r[1], r[2], String(r[3]), r[4], `[${r[5] || ALL_VERBS}]`, r[6] || '']);
+  const head = ['NAME', 'SHORTNAMES', 'APIVERSION', 'NAMESPACED', 'KIND', 'VERBS', 'CATEGORIES'];
+  const w = head.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i].length)) + 3); // kubectl pads every column, which is what lets Firedog cut them by header offset
+  return [head, ...rows].map((r) => r.map((c, i) => c.padEnd(w[i])).join('').trimEnd()).join('\n') + '\n';
+}
+const CERT_CRD = { spec: { versions: [{ name: 'v1', served: true, storage: true, additionalPrinterColumns: [
+  { name: 'Ready', type: 'string', jsonPath: '.status.conditions[?(@.type==\"Ready\")].status' }, { name: 'Secret', type: 'string', jsonPath: '.spec.secretName' },
+  { name: 'Age', type: 'date', jsonPath: '.metadata.creationTimestamp' }, { name: 'Wide-only', type: 'string', priority: 1, jsonPath: '.spec.secretName' },
+  { name: 'Unsafe', type: 'string', jsonPath: '$(touch /tmp/pwned)' }] }] } };
 
 /* ------------------------------------------------------------------ helpers -------------- */
 function toYaml(v, ind = 0) {
@@ -114,11 +153,25 @@ function scoped(items, kind) { // honour -n=<ns> / --all-namespaces
   if (!ns || args.includes('--all-namespaces')) return items;
   return items.filter((o) => o.metadata.namespace === ns);
 }
-const kindKey = (k) => ({ pod: 'pods', po: 'pods', deployment: 'deployments', secret: 'secrets', service: 'services', node: 'nodes', namespace: 'namespaces' }[k] || k);
+const kindKey = (k) => { // `kubectl get deployments.apps` and `get deployments` are the same thing; the world keys custom types by their full name
+  const short = { pod: 'pods', po: 'pods', deployment: 'deployments', secret: 'secrets', service: 'services', node: 'nodes', namespace: 'namespaces' }[k];
+  if (short) return short;
+  return W[k] || !k.includes('.') ? k : (W[k.split('.')[0]] ? k.split('.')[0] : k);
+};
 const W = world();
 
 /* ------------------------------------------------------------------ commands ------------- */
 const cmd = args[0] === '--context' ? args[2] : args[0]; // exec / logs put `--context <name>` first
+
+if (cmd === 'api-resources') {
+  if (ctx === 'legacy-production-main') die('error: unable to retrieve the complete list of server APIs: forbidden: User cannot list apiservices'); // a cluster where discovery is not allowed
+  return out(apiResourcesTable());
+}
+
+if (cmd === 'get' && args[1] === 'crd' && args[2] && !args[2].startsWith('-')) { // a single CRD (Firedog reads its printer columns)
+  if (args[2] !== 'certificates.cert-manager.io') die(`Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io "${args[2]}" not found`);
+  return out(JSON.stringify({ metadata: { name: args[2] }, ...CERT_CRD }));
+}
 
 if (cmd === 'get') {
   const kind = kindKey(args[1]);

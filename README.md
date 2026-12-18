@@ -26,6 +26,7 @@ If you live in k9s but wish you could see several clusters side by side, drag th
 * **Linked panes** &ndash; `⇧⌘A` links all panes so one `:deploy` switches every cluster to deployments.
 * **Production-aware** &ndash; clusters named like `payments-east-1` / `…-production` are red and **PROD**-tagged; shells, secret reveals, deletes, restarts and scales ask first (Cancel is the default).
 * **Real terminal** &ndash; `kubectl exec` in a full terminal: colours, vim, completion, resizing. `Ctrl+D` returns to the pod.
+* **Every resource type** &ndash; Firedog asks the cluster what it serves, so any type opens with `:` (`:ep`, `:pdb`, `:role`, `:cert` …) and `:api` browses them all, like k9s. Custom resources show their own printer columns. Secret-like types (SealedSecret, ExternalSecret …) are redacted and kept away from Claude, and deleting cluster-critical types (namespaces, nodes, CRDs, webhooks …) asks you to type the name.
 * **Gateway API & Envoy Gateway** &ndash; HTTPRoutes, Gateways, SecurityPolicies … with their accepted/programmed status, plus a `:crd` browser for any custom resource.
 * **Secrets handled carefully** &ndash; values are never displayed until you press `x`; decoded values can be masked for screen sharing and are never offered to the AI helper.
 * **Ask Claude** &ndash; mark any text (a stack trace, a pod's describe output) and ask about it through your own local [Claude Code](https://claude.com/claude-code) CLI. Optional.
