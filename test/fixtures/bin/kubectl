@@ -176,6 +176,17 @@ W.cronjobs = [{ metadata: { name: 'nightly-backup', namespace: 'payments', creat
 const MARK = (n) => LOG && fs.existsSync(LOG + '.' + n);
 if (MARK('newpod')) W.pods.push(pod('monitoring', 'metrics-agent-3', {}));
 if (MARK('droppod')) W.pods.splice(W.pods.findIndex((p) => p.metadata.name === 'metrics-agent-1'), 1);
+/* ---- BEGIN Ask Lily fixtures (suite 16): owner chain, selectors, literal secret-like env values, secret-like CRD ---- */
+{
+  const gw = W.pods.find((p) => p.metadata.name === 'payments-gateway-5c7d-abc12');
+  gw.metadata.ownerReferences = [{ apiVersion: 'apps/v1', kind: 'ReplicaSet', name: 'payments-gateway-5c7d', controller: true }];
+  gw.spec.containers[0].env.push({ name: 'API_TOKEN', value: 'tok-FAKE-1234' }, { name: 'REGION', value: 'east-1' });
+  W.replicasets = [{ metadata: { name: 'payments-gateway-5c7d', namespace: 'payments', creationTimestamp: ago(500), ownerReferences: [{ apiVersion: 'apps/v1', kind: 'Deployment', name: 'payments-gateway', controller: true }] }, spec: { replicas: 1, selector: { matchLabels: { app: 'payments-gateway' } } }, status: { replicas: 1, readyReplicas: 0 } }];
+  W.deployments.find((d) => d.metadata.name === 'payments-gateway').spec.selector = { matchLabels: { app: 'payments-gateway' } };
+  W.events.push({ metadata: { name: 'ev-other', namespace: 'payments', creationTimestamp: ago(0.1) }, type: 'Normal', reason: 'Scheduled', message: 'unrelated object event', involvedObject: { kind: 'Pod', name: 'payments-ledger-0' }, count: 1, lastTimestamp: ago(0.1) });
+}
+const labelOk = (o, sel) => !sel || sel.split(',').every((kv) => { const [k, v] = kv.split('='); return (o.metadata.labels || {})[k] === v; });
+/* ---- END Ask Lily fixtures ---- */
 
 /* ------------------------------------------------------------------ commands ------------- */
 const cmd = args[0] === '--context' ? args[2] : args[0]; // exec / logs put `--context <name>` first
@@ -208,16 +219,22 @@ if (cmd === 'get') {
   const all = W[kind] || [];
   const nsArg = args.find((a) => a.startsWith('-n=')) ? args.find((a) => a.startsWith('-n=')).slice(3) : flag('-n');
   const items = name ? all.filter((o) => o.metadata.name === name && (!nsArg || o.metadata.namespace === nsArg)) : scoped(all, kind);
+  /* Ask Lily: honour -l and --field-selector involvedObject.name=...,involvedObject.kind=... */
+  const fsel = flag('--field-selector'), sel = flag('-l');
+  const byField = fsel ? items.filter((o) => fsel.split(',').every((kv) => { const [k, v] = kv.split('='); return k === 'involvedObject.name' ? o.involvedObject?.name === v : k === 'involvedObject.kind' ? o.involvedObject?.kind === v : true; })) : items;
+  if (fsel || sel) return out(JSON.stringify({ apiVersion: 'v1', kind: 'List', items: byField.filter((o) => labelOk(o, sel)) }));
   if (name && !items.length) die(`Error from server (NotFound): ${kind} "${name}" not found`);
   const fmt = flag('-o');
   if (fmt === 'yaml') return out(toYaml(items[0]) + '\n');
-  return out(JSON.stringify(name ? items[0] : { apiVersion: 'v1', kind: 'List', items }));
+  const KIND_OF = { pods: 'Pod', deployments: 'Deployment', replicasets: 'ReplicaSet', statefulsets: 'StatefulSet', secrets: 'Secret', 'sealedsecrets.bitnami.com': 'SealedSecret' }; // Ask Lily: real kubectl includes `kind`
+  return out(JSON.stringify(name ? { kind: KIND_OF[kind], ...items[0] } : { apiVersion: 'v1', kind: 'List', items }));
 }
 
 if (cmd === 'describe') {
   const o = (W[kindKey(args[1])] || []).find((x) => x.metadata.name === args[2]) || { metadata: { name: args[2] } };
   const lines = [`Name:                   ${o.metadata.name}`, `Namespace:              ${o.metadata.namespace || ''}`, `Labels:                 app=${o.metadata.name}`];
   for (let i = 1; i <= 120; i++) lines.push(`Detail line ${String(i).padStart(3, '0')}:          value-${i} (generated for tests)`);
+  if (kindKey(args[1]) === 'pods') lines.push('Environment:', '  LOG_LEVEL:    info', '  API_TOKEN:    tok-FAKE-1234', '  DB_PASSWORD:  <set to the key \'password\' in secret \'db-credentials\'>  Optional: false'); // Ask Lily fixture
   lines.push('Events:  <none>');
   return out(lines.join('\n') + '\n');
 }

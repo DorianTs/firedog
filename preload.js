@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('kube', {
   onMlogs: (cb) => ipcRenderer.on('mlogs:data', (_e, m) => cb(m)),
   askStart: call('ask:start'),
   askStop: call('ask:stop'),
+  lilyCollect: call('lily:collect'),
   onAsk: (cb) => ipcRenderer.on('ask:data', (_e, m) => cb(m)),
   termStart: call('term:start'),
   termWrite: call('term:write'),

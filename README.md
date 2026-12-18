@@ -30,6 +30,7 @@ If you live in k9s but wish you could see several clusters side by side, drag th
 * **Gateway API & Envoy Gateway** &ndash; HTTPRoutes, Gateways, SecurityPolicies … with their accepted/programmed status, plus a `:crd` browser for any custom resource.
 * **Secrets handled carefully** &ndash; values are never displayed until you press `x`; decoded values can be masked for screen sharing and are never offered to the AI helper.
 * **Ask Claude** &ndash; mark any text (a stack trace, a pod's describe output) and ask about it through your own local [Claude Code](https://claude.com/claude-code) CLI. Optional.
+* **Ask Lily** &ndash; select a resource and press `⇧A` (or click **✦ Lily**): Firedog gathers its YAML, describe output, events, owner chain, container states and recent logs (secrets and secret-like env values excluded), shows what it collected, and lets you ask anything about it. The logs tab also has a **✦ Summarize** button.
 
 <table>
   <tr>
@@ -83,6 +84,7 @@ Open it, pick a cluster in the sidebar, and press `:` to jump to any resource. P
 | `x` | decode a secret (Secrets view) |
 | `r` · `Ctrl+D` | rolling restart · delete (both ask first) |
 | `a` | ask Claude about the marked text |
+| `⇧A` | ask Lily about the selected resource (collects YAML, describe, events, owners, logs; see Privacy) |
 | `⌘D` · `⇧⌘D` · `⌘W` | new pane beside · below · close |
 | `⌘[` `⌘]` | focus the pane to the left / right |
 | `⇧⌘A` | link / unlink all panes |
@@ -97,6 +99,7 @@ Settings (open panes, layout, which clusters you use most) live in `~/Library/Ap
 * Firedog runs *your* `kubectl` with *your* credentials, locally. It has no server and sends no telemetry.
 * Secret values are stripped from lists and YAML. They are only decoded on `x`, held in memory, and dropped when you leave the view.
 * "Ask Claude" sends **only the text you marked** (plus the cluster/namespace/resource name) to your local `claude` CLI, started with no tools and no cluster access. It is never used on decoded secrets.
+* "Ask Lily" (`⇧A`, or the **✦ Lily** button) collects read-only facts about the *selected resource* (manifest, describe, events, owner chain, container states, a log tail) and lists what it gathered, with sizes, before you send anything. Env var values whose name looks secret, the last-applied annotation and everything in Secrets / secret-like types are never collected. It goes to the same sandboxed local `claude` CLI.
 
 ## Build from source
 
