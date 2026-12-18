@@ -355,3 +355,9 @@ body.dragging { cursor: grabbing; user-select: none; }
 .lily-quick { display: flex; gap: 6px; padding: 8px 14px 0; flex-wrap: wrap; }
 .lily-quick button { background: var(--panel2); border: 1px solid var(--line); border-radius: 999px; padding: 3px 11px; cursor: pointer; font-size: 12px; }
 .lily-quick button:hover { border-color: var(--ember); color: var(--gold); }
+/* ArgoCD link */
+.dargo { flex: none; margin-left: auto; }
+.dargo + .dtabs { margin-left: 0; }
+.argobtn { background: var(--panel); border: 1px solid var(--flame); color: var(--gold); border-radius: 7px; padding: 3px 10px; cursor: pointer; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.argobtn:hover { background: var(--panel2); }
+.argobtn.off { border-color: var(--line); color: var(--muted); opacity: .55; }

@@ -300,6 +300,86 @@ ipcMain.handle('scope:set', (_e, sc) => {
   } catch { return false; }
 });
 
+// ---- BEGIN argocd link: open a resource's ArgoCD application in the browser ----
+// The ArgoCD server address is never in the code (public repo): the user enters one base URL per environment class
+// (:argocd dialog), saved in argocd.json. The page only ever hands main a cluster context and the tracking-id annotation
+// text; main parses it, picks the saved base itself and builds the URL, so the page cannot open an arbitrary address.
+const argoFile = () => path.join(app.getPath('userData'), 'argocd.json');
+const ARGO_ENVS = ['prod', 'stg', 'dev', 'misc', 'default'];
+const ARGO_REGION_SUFFIX = /-(east|west|north|south|central|northeast|northwest|southeast|southwest)-\d+$/i;
+function argoEnvOf(ctx) { // same classification as envOf() in renderer/app.js: keep in sync
+  const c = ctx || '';
+  if (/stag/i.test(c)) return 'stg';
+  if (/(^|[-_])(dev|test|local)([-_]|$)|minikube|^kind-|docker-desktop/i.test(c)) return 'dev';
+  if (/prod/i.test(c) || ARGO_REGION_SUFFIX.test(c)) return 'prod';
+  return 'misc';
+}
+// Returns the normalised base URL (no trailing slash) or throws. https only; http only for localhost. No credentials, query or fragment.
+function argoCleanBase(v) {
+  if (typeof v !== 'string') throw new Error('must be text');
+  const s = v.trim();
+  if (!s) return '';
+  if (s.length > 200 || !/^[\x21-\x7e]+$/.test(s) || /[@\\]/.test(s)) throw new Error('has characters that are not allowed (no spaces, no credentials)');
+  let u; try { u = new URL(s); } catch (e) { throw new Error('is not a valid URL', { cause: e }); }
+  const local = u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]';
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local)) throw new Error('must start with https:// (http:// is only allowed for localhost)');
+  if (u.username || u.password) throw new Error('must not contain a user name or password');
+  if (u.search || u.hash) throw new Error('must not contain ? or #');
+  if (u.hostname !== '[::1]' && (!/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i.test(u.hostname) || u.hostname.includes('..'))) throw new Error('has an invalid host name');
+  const p = u.pathname.replace(/\/+$/, '');
+  if (!/^(\/[A-Za-z0-9._~-]+)*$/.test(p)) throw new Error('has an invalid path');
+  return `${u.protocol}//${u.host}${p}`;
+}
+function argoCleanUrls(x, strict) { // strict: throw on the first bad field (writes); otherwise drop bad fields (reads of a hand-edited file)
+  const out = {};
+  for (const k of ARGO_ENVS) {
+    try { const b = argoCleanBase(x && typeof x === 'object' ? x[k] ?? '' : ''); if (b) out[k] = b; }
+    catch (e) { if (strict) throw new Error(`${k}: ${e.message}`, { cause: e }); }
+  }
+  return out;
+}
+const argoLoad = () => { try { return argoCleanUrls(JSON.parse(fs.readFileSync(argoFile(), 'utf8')).urls, false); } catch { return {}; } };
+// tracking-id: <app>:<group>/<kind>:<namespace>/<name>, <app> may be <app-namespace>_<app-name>; group is empty for core kinds, namespace for cluster-scoped ones. Keep in sync with argoParse() in renderer/app.js.
+const ARGO_LABEL = /^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/i;
+function argoParse(id) {
+  if (typeof id !== 'string' || id.length > 800 || !/^[\x21-\x7e]+$/.test(id)) return null;
+  const a = id.indexOf(':'), b = a < 0 ? -1 : id.indexOf(':', a + 1);
+  if (a <= 0 || b < 0) return null;
+  const head = id.slice(0, a), gk = id.slice(a + 1, b), rest = id.slice(b + 1); // names may contain ':' (system:foo), so only the first two colons split
+  const us = head.indexOf('_'), appNs = us < 0 ? '' : head.slice(0, us), app = us < 0 ? head : head.slice(us + 1);
+  const sl = gk.indexOf('/'), group = sl < 0 ? '' : gk.slice(0, sl), kind = sl < 0 ? gk : gk.slice(sl + 1);
+  const rs = rest.indexOf('/'), ns = rs < 0 ? '' : rest.slice(0, rs), name = rs < 0 ? rest : rest.slice(rs + 1);
+  if (!ARGO_LABEL.test(app) || app.length > 253 || (appNs && !ARGO_LABEL.test(appNs))) return null;
+  if (!/^[a-z0-9.-]{0,253}$/i.test(group) || !/^[A-Za-z0-9]{1,63}$/.test(kind) || (ns && !ARGO_LABEL.test(ns)) || !/^[A-Za-z0-9._:-]{1,253}$/.test(name)) return null;
+  return { appNs, app, group, kind, ns, name };
+}
+// Current ArgoCD UIs route an app as /applications/<app-namespace>/<app>; the short /applications/<app> form is what a default-namespace app uses
+// (the UI resolves it). The ?node= deep link selects the resource in the app tree: <group>/<kind>/<namespace>/<name>/0 (best effort).
+function argoUrl(base, t) {
+  const page = `${base}/applications/${t.appNs ? encodeURIComponent(t.appNs) + '/' : ''}${encodeURIComponent(t.app)}`;
+  return `${page}?node=${encodeURIComponent([t.group, t.kind, t.ns, t.name, 0].join('/'))}`;
+}
+ipcMain.handle('argocd:get', wrap(async () => argoLoad()));
+ipcMain.handle('argocd:set', wrap(async (urls) => {
+  const clean = argoCleanUrls(urls, true);
+  fs.writeFileSync(argoFile() + '.tmp', JSON.stringify({ urls: clean }));
+  fs.renameSync(argoFile() + '.tmp', argoFile());
+  return clean;
+}));
+ipcMain.handle('argocd:open', wrap(async (ctx, trackingId) => {
+  check(ctx);
+  const t = argoParse(trackingId);
+  if (!t) throw new Error('the argocd.argoproj.io/tracking-id annotation has an unexpected format');
+  const urls = argoLoad(), env = argoEnvOf(ctx), base = urls[env] || urls.default;
+  if (!base) return { opened: false, env };
+  const url = argoUrl(base, t);
+  // test hook: with the fake-kubectl log set, record the URL instead of starting a browser
+  if (process.env.FIREDOG_FAKE_LOG) fs.appendFileSync(process.env.FIREDOG_FAKE_LOG + '.open', url + '\n');
+  else await shell.openExternal(url);
+  return { opened: true, env, app: t.app };
+}));
+// ---- END argocd link ----
+
 // ---- log streaming ----
 const streams = new Map();
 ipcMain.handle('logs:start', wrap(async (ctx, ns, name, container, opts = {}, id) => {

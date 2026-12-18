@@ -32,5 +32,8 @@ contextBridge.exposeInMainWorld('kube', {
   termResize: call('term:resize'),
   termKill: call('term:kill'),
   onTerm: (cb) => ipcRenderer.on('term:data', (_e, m) => cb(m)),
+  argoGet: call('argocd:get'),
+  argoSet: call('argocd:set'),
+  argoOpen: call('argocd:open'),
   onPane: (cb) => ipcRenderer.on('pane', (_e, c) => cb(c)),
 });
