@@ -86,6 +86,7 @@ Open it, pick a cluster in the sidebar, and press `:` to jump to any resource. P
 | `x` | decode a secret (Secrets view) |
 | `r` · `Ctrl+D` | rolling restart · delete (both ask first) |
 | `X` | related resources of the selected object (↑ ↓ pick, `↵` jump, `⌫` back) |
+| `e` | edit the resource (also the **Edit** button): review a server-side dry run and diff, then confirm; never for secrets |
 | `a` | ask Claude about the marked text |
 | `⇧A` | ask Lily about the selected resource (collects YAML, describe, events, owners, logs; see Privacy) |
 | `o` · `:argocd` | open the resource's ArgoCD application in the browser · set your ArgoCD address per environment |
@@ -102,6 +103,7 @@ Settings (open panes, layout, which clusters you use most) live in `~/Library/Ap
 
 * Firedog runs *your* `kubectl` with *your* credentials, locally. It has no server and sends no telemetry.
 * Secret values are stripped from lists and YAML. They are only decoded on `x`, held in memory, and dropped when you leave the view.
+* **Edit** (`e`) is guarded: the manifest is dry-run on the server and shown as a diff before anything is written; the write is a `replace` pinned to the `resourceVersion` you opened (a change by someone else is refused), it can never change apiVersion, kind, name or namespace, and production clusters and cluster-critical types ask you to type the object's name. Secrets and secret-like types are not editable.
 * "Ask Claude" sends **only the text you marked** (plus the cluster/namespace/resource name) to your local `claude` CLI, started with no tools and no cluster access. It is never used on decoded secrets.
 * "Ask Lily" (`⇧A`, or the **✦ Lily** button) collects read-only facts about the *selected resource* (manifest, describe, events, owner chain, container states, a log tail) and lists what it gathered, with sizes, before you send anything. Env var values whose name looks secret, the last-applied annotation and everything in Secrets / secret-like types are never collected. It goes to the same sandboxed local `claude` CLI.
 

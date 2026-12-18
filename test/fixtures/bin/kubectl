@@ -236,6 +236,43 @@ argoAnn(byName(W['sealedsecrets.bitnami.com'], 'api-keys'), 'payments:bitnami.co
   W.configmaps.push({ metadata: { name: 'unused-config', namespace: 'checkout', creationTimestamp: ago(100) }, data: { k: 'v' } });
 })();
 /* ===== END related-resources fixtures ===== */
+/* ===== GUARDED-EDIT helpers ===== */
+const RVF = LOG ? LOG + '.rv' : null;
+const rvNow = () => { try { return String(1000 + Number(fs.readFileSync(RVF, 'utf8'))); } catch { return '1000'; } };
+const rvSet = (n) => { if (RVF) fs.writeFileSync(RVF, String(n - 1000)); };
+function withIdentity(kindArg, o) { // apiVersion / kind from the api-resources table, plus the current resourceVersion
+  const [plural, ...g] = kindArg.split('.'), group = g.join('.');
+  const row = API_ROWS.find((r) => r[0] === plural && (!group || r[2].split('/')[0] === group)) || [];
+  return { apiVersion: row[2] || 'v1', kind: row[4] || plural, ...o, metadata: { ...o.metadata, ...(o.metadata.creationTimestamp ? { creationTimestamp: '2026-01-01T00:00:00Z' } : {}), resourceVersion: rvNow() } }; // a stable creationTimestamp: the fake's "now" differs per call
+}
+function parseYaml(text) { // just the subset toYaml() above prints: nested maps, lists of maps / scalars, plain scalars
+  const lines = text.split('\n').filter((l) => l.trim() && !/^\s*#/.test(l)).map((l) => ({ ind: l.match(/^ */)[0].length, s: l.trim() }));
+  let i = 0;
+  const scalar = (v) => (v === 'true' ? true : v === 'false' ? false : /^-?\d+$/.test(v) && v.length < 12 ? Number(v) : v.replace(/^"(.*)"$/, '$1'));
+  const block = (ind) => (lines[i].s.startsWith('- ') ? list(ind) : map(ind));
+  function map(ind) {
+    const o = {};
+    while (i < lines.length && lines[i].ind === ind && !lines[i].s.startsWith('- ')) {
+      const mt = /^([^:]+):(?:\s+(.*))?$/.exec(lines[i].s); if (!mt) throw new Error(`bad line "${lines[i].s}"`);
+      i++;
+      if (mt[2] !== undefined) o[mt[1]] = scalar(mt[2]);
+      else o[mt[1]] = i < lines.length && lines[i].ind > ind ? block(lines[i].ind) : {};
+    }
+    return o;
+  }
+  function list(ind) {
+    const a = [];
+    while (i < lines.length && lines[i].ind === ind && lines[i].s.startsWith('- ')) {
+      const rest = lines[i].s.slice(2);
+      if (/^[^:]+:(\s|$)/.test(rest)) { lines[i] = { ind: ind + 2, s: rest }; a.push(map(ind + 2)); } else { a.push(scalar(rest)); i++; }
+    }
+    return a;
+  }
+  if (!lines.length) throw new Error('empty manifest');
+  const root = block(lines[0].ind);
+  if (root.metadata && root.metadata.resourceVersion !== undefined) root.metadata.resourceVersion = String(root.metadata.resourceVersion);
+  return root;
+}
 
 /* ------------------------------------------------------------------ commands ------------- */
 const cmd = args[0] === '--context' ? args[2] : args[0]; // exec / logs put `--context <name>` first
@@ -275,9 +312,26 @@ if (cmd === 'get') {
   if (fsel || sel) return out(JSON.stringify({ apiVersion: 'v1', kind: 'List', items: byField.filter((o) => labelOk(o, sel)) }));
   if (name && !items.length) die(`Error from server (NotFound): ${kind} "${name}" not found`);
   const fmt = flag('-o');
+  if (name) items[0] = withIdentity(args[1], items[0]); // GUARDED-EDIT: a single object carries apiVersion / kind / resourceVersion like a real server's
   if (fmt === 'yaml') return out(toYaml(items[0]) + '\n');
   const KIND_OF = { pods: 'Pod', deployments: 'Deployment', replicasets: 'ReplicaSet', statefulsets: 'StatefulSet', secrets: 'Secret', 'sealedsecrets.bitnami.com': 'SealedSecret' }; // Ask Lily: real kubectl includes `kind`
   return out(JSON.stringify(name ? { kind: KIND_OF[kind], ...items[0] } : { apiVersion: 'v1', kind: 'List', items }));
+}
+
+/* ===== GUARDED-EDIT: `kubectl replace -f -` (manifest on stdin; --dry-run=server only validates) =====
+ * Object versions are one counter kept in <FIREDOG_FAKE_LOG>.rv (so a test can bump it to simulate someone else's write);
+ * a real replace bumps it too. Rejects stale resourceVersions like the API server (Conflict) and negative replicas (Invalid). */
+if (cmd === 'replace') {
+  const text = fs.readFileSync(0, 'utf8'), dry = args.some((a) => a.startsWith('--dry-run'));
+  let obj;
+  try { obj = text.trim().startsWith('{') ? JSON.parse(text) : parseYaml(text); } catch (e) { die(`error: error parsing STDIN: ${e.message}`); }
+  const nsArg = args.find((a) => a.startsWith('-n=')), meta = obj.metadata || {};
+  if (nsArg && meta.namespace && meta.namespace !== nsArg.slice(3)) die(`error: the namespace from the provided object does not match the namespace ${nsArg.slice(3)}. You must pass '--namespace=${meta.namespace}' to perform this operation.`);
+  if (String(meta.resourceVersion) !== rvNow()) die(`Error from server (Conflict): Operation cannot be fulfilled on ${String(obj.kind).toLowerCase()}s "${meta.name}": the object has been modified; please apply your changes to the latest version and try again`);
+  if (obj.spec && obj.spec.replicas < 0) die(`The ${obj.kind} "${meta.name}" is invalid: spec.replicas: Invalid value: ${obj.spec.replicas}: must be greater than or equal to 0`);
+  log(`${dry ? 'dryrun' : 'replace'} ${obj.kind}/${meta.name} -n=${meta.namespace || ''} replicas=${obj.spec ? obj.spec.replicas : ''}`);
+  if (!dry) rvSet(Number(rvNow()) + 1);
+  return out(JSON.stringify({ ...obj, metadata: { ...meta, resourceVersion: rvNow() } }));
 }
 
 if (cmd === 'describe') {
