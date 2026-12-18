@@ -78,6 +78,7 @@ Open it, pick a cluster in the sidebar, and press `:` to jump to any resource. P
 | `Enter` / `→` | open the side pane and step inside it (↑ ↓ then scroll the document) |
 | `←` | close the side pane, back to the list |
 | `d` `y` `l` `c` | describe · YAML · logs · containers |
+| `l` on a deployment, statefulset, daemonset, replicaset, job, cronjob or service | **merged logs** of its pods: one time-ordered, colour-coded stream (newest 20 pods, last 200 lines each, new pods picked up while following); click a pod chip to hide it, `pod` picks a single pod, `prefix` toggles the pod name |
 | `s` | shell into a container (pods) · scale (deployments) |
 | `x` | decode a secret (Secrets view) |
 | `r` · `Ctrl+D` | rolling restart · delete (both ask first) |

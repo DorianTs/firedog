@@ -669,7 +669,7 @@ class Pane {
     const o = this.cur(); if (!o || this.k.isApiList) return; // the type list is for opening types (Enter), there is nothing to describe
     if (this.k.sensitive && tab === 'describe') tab = 'yaml'; // describe can print the contents of secret-like types
     const isPod = this.kind === 'pods';
-    if (['logs', 'containers', 'shell'].includes(tab) && !isPod) return toast(`${tab} is available on pods`);
+    if (['logs', 'containers', 'shell'].includes(tab) && !isPod && !(tab === 'logs' && WORKLOAD_LOG_KINDS.has(this.kind))) return toast(`${tab} is available on pods`);
     if (tab === 'decoded' && this.kind !== 'secrets') return toast('x decodes secrets: open the Secrets view with :secret');
     const name = m(o).name, ns = m(o).namespace;
     if (!this.drawer || this.drawer.name !== name || this.drawer.ns !== ns) { this.contSel = 0; this.setDrawerFocus(false); } // another resource: back to browsing the list
@@ -682,7 +682,7 @@ class Pane {
     if (!wasOpen) this.render();
     this.$('.dtitle').textContent = name;
     this.$('.dsub').textContent = `${k.label}${ns ? ' · ' + ns : ''} · ${this.ctx}`;
-    const tabs = isPod ? ['containers', 'describe', 'yaml', 'logs', 'shell'] : this.kind === 'secrets' ? ['describe', 'yaml', 'decoded'] : this.k.sensitive ? ['yaml'] : ['describe', 'yaml'];
+    const tabs = isPod ? ['containers', 'describe', 'yaml', 'logs', 'shell'] : this.kind === 'secrets' ? ['describe', 'yaml', 'decoded'] : this.k.sensitive ? ['yaml'] : WORKLOAD_LOG_KINDS.has(this.kind) ? ['describe', 'yaml', 'logs'] : ['describe', 'yaml'];
     this.$('.dtabs').innerHTML = tabs.map((t) => `<button data-t="${t}" class="${t === tab ? 'on' : ''}">${t}</button>`).join('');
     this.$('.dtools').innerHTML = '';
     if (!this.canFind()) this.find.open = false;
@@ -897,8 +897,9 @@ class Pane {
   }
 
   /* ---- logs ---- */
-  stopLogs() { if (this.logId) { kube.logsStop(this.logId); this.logId = 0; } }
+  stopLogs() { if (this.logId) { kube.logsStop(this.logId); this.logId = 0; } this.stopMerged(); }
   startLogs() {
+    if (WORKLOAD_LOG_KINDS.has(this.drawer.kind)) return this.startMergedLogs(); // a workload: merged logs of all its pods (below)
     const d = this.drawer, pod = this.podFresh();
     const names = this.containerRows(pod).map((r) => r.c.name); // init + regular + ephemeral
     if (!names.includes(this.logContainer)) this.logContainer = (pod.spec?.containers || [])[0]?.name || names[0] || '';
@@ -930,6 +931,100 @@ class Pane {
     }).join('\n');
     if (stick || this.logFollow) body.scrollTop = body.scrollHeight;
     if (this.find.open) this.runFind(false); // keep highlights (and the current match) across live log updates
+  }
+
+  /* ---- merged multi-pod logs: every pod of a workload in one colour-coded, time-ordered stream ----
+     main resolves the pods from the workload's selector; the page only receives their lines. */
+  stopMerged() { if (this.ml) { kube.mlogsStop(this.ml.id); clearTimeout(this.logTimer); this.ml = null; } }
+  startMergedLogs() {
+    const d = this.drawer;
+    const ml = this.ml = { id: ++APP.logSeq, lines: [], pods: new Map(), hidden: new Set(), solo: null, prefix: this.mlPrefix !== false, total: 0, shown: 0, notes: [], ended: false, seq: 0, lastTs: new Map() };
+    const tools = this.$('.dtools');
+    tools.innerHTML = `<button class="lgF ${this.logFollow ? 'on' : ''}" title="Keep following new lines and new pods">follow</button><button class="lgX ${ml.prefix ? 'on' : ''}" title="Show the pod name in front of every line">prefix</button>
+      <label>pod <select class="lgPod"><option value="">all pods</option></select></label>
+      <input class="lgQ" placeholder="filter logs…" value="${esc(this.logFilter)}" style="flex:1;min-width:110px"><span class="lgCap" hidden></span>
+      <div class="lgLegend"></div>`;
+    tools.querySelector('.lgF').onclick = () => { this.logFollow = !this.logFollow; this.startLogs(); };
+    tools.querySelector('.lgX').onclick = (e) => { ml.prefix = !ml.prefix; this.mlPrefix = ml.prefix; e.target.classList.toggle('on', ml.prefix); this.paintMerged(true); };
+    tools.querySelector('.lgQ').oninput = (e) => { this.logFilter = e.target.value; this.paintMerged(true); };
+    tools.querySelector('.lgPod').onchange = (e) => { // only one pod, or all again
+      ml.solo = e.target.value === '' ? null : +e.target.value; ml.hidden = new Set(ml.solo === null ? [] : [...ml.pods.keys()].filter((i) => i !== ml.solo));
+      this.mlLegend(); this.paintMerged(true);
+    };
+    tools.querySelector('.lgLegend').onclick = (e) => { // click a pod chip to switch it on / off
+      const b = e.target.closest('.lgChip'); if (!b) return; const i = +b.dataset.i;
+      ml.solo = null; if (ml.hidden.has(i)) ml.hidden.delete(i); else ml.hidden.add(i);
+      this.mlLegend(); this.paintMerged(true);
+    };
+    this.$('.dbody').textContent = 'Finding the pods…';
+    kube.mlogsStart(this.ctx, d.ns, d.kind, d.name, { follow: this.logFollow }, ml.id).then((r) => { if (this.ml === ml && !r.ok) this.$('.dbody').textContent = r.error; });
+  }
+  mlColor(i) { // a stable colour per pod: from its name, moved on to the next free one when two pods collide
+    const ml = this.ml, p = ml.pods.get(i); if (!p) return MLCOL[0];
+    if (!p.col) {
+      let h = 0; for (const ch of p.pod) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+      const used = new Set([...ml.pods.values()].map((x) => x.col)); let c = h % MLCOL.length;
+      for (let n = 0; n < MLCOL.length && used.has(MLCOL[c]); n++) c = (c + 1) % MLCOL.length;
+      p.col = MLCOL[c];
+    }
+    return p.col;
+  }
+  mlLegend() {
+    const ml = this.ml; if (!ml) return;
+    const pods = [...ml.pods.values()];
+    const lg = this.$('.lgLegend'), sel = this.$('.lgPod'); if (!lg || !sel) return;
+    lg.innerHTML = pods.map((p) => `<button class="lgChip ${ml.hidden.has(p.i) ? 'off' : ''} ${p.state === 'gone' ? 'gone' : ''}" data-i="${p.i}" style="--pc:${this.mlColor(p.i)}" title="${esc(p.pod)}${p.state === 'gone' ? ' (gone)' : ''} · click to show / hide">${esc(p.short)}${p.state === 'gone' ? ' (gone)' : ''}</button>`).join('');
+    sel.innerHTML = '<option value="">all pods</option>' + pods.map((p) => `<option value="${p.i}" ${ml.solo === p.i ? 'selected' : ''}>${esc(p.short)}${p.state === 'gone' ? ' (gone)' : ''}</option>`).join('');
+    const cap = this.$('.lgCap'); cap.hidden = !(ml.total > ml.shown);
+    cap.textContent = `${ml.shown} of ${ml.total} pods`; cap.title = 'The newest pods only: the view is capped so a large workload stays responsive';
+  }
+  mlData(msg) {
+    const ml = this.ml; if (!ml) return;
+    const sys = (i, text) => ml.lines.push({ sys: true, i, text, k: normTs(new Date().toISOString()), ts: '', seq: ml.seq++ });
+    if (msg.t === 'pods') {
+      const d = msg.d; ml.total = d.total; ml.shown = d.shown;
+      for (const p of d.pods) {
+        const old = ml.pods.get(p.i);
+        if (!old && !d.first) sys(p.i, `— pod ${p.short} joined —`);
+        if (old && old.state !== 'gone' && p.state === 'gone') sys(p.i, `— pod ${p.short} is gone —`);
+        if (!old && ml.solo !== null && p.i !== ml.solo) ml.hidden.add(p.i);
+        ml.pods.set(p.i, { ...p, col: old ? old.col : undefined });
+      }
+      this.mlLegend();
+    } else if (msg.t === 'lines') {
+      let tail = ml.lines.length ? ml.lines[ml.lines.length - 1].k : '', sorted = true;
+      for (const [i, c, raw] of msg.d) {
+        let ts, text = raw;
+        if (/^\d{4}-\d\d-\d\dT/.test(raw)) { const sp = raw.indexOf(' '); ts = sp < 0 ? raw : raw.slice(0, sp); text = sp < 0 ? '' : raw.slice(sp + 1); ml.lastTs.set(i, ts); } else ts = ml.lastTs.get(i) || '';
+        const k = normTs(ts); if (k < tail) sorted = false; else tail = k;
+        ml.lines.push({ i, c, ts, k, text, seq: ml.seq++ });
+      }
+      if (!sorted) ml.lines.sort((a, b) => (a.k < b.k ? -1 : a.k > b.k ? 1 : a.seq - b.seq)); // pods stream independently: merge by timestamp
+      if (ml.lines.length > 20000) ml.lines = ml.lines.slice(-10000);
+    } else if (msg.t === 'note') { if (ml.notes.length < 20) ml.notes.push(msg.d); } else if (msg.t === 'end') ml.ended = true;
+    clearTimeout(this.logTimer); this.logTimer = setTimeout(() => this.paintMerged(), 60);
+  }
+  paintMerged(force) {
+    const ml = this.ml, body = this.$('.dbody'); if (!ml || !body) return;
+    if (!force && selectionInside(body)) { this.logDirty = true; return; }
+    this.logDirty = false;
+    const q = this.logFilter.toLowerCase(), stick = body.scrollTop + body.clientHeight >= body.scrollHeight - 40;
+    const label = (l) => { const p = ml.pods.get(l.i); return p ? p.short + (p.containers.length > 1 && l.c ? `/${l.c}` : '') : '?'; };
+    const lines = ml.lines.filter((l) => !ml.hidden.has(l.i) && (!q || (l.text + ' ' + label(l)).toLowerCase().includes(q))).slice(-4000);
+    const width = ml.prefix ? Math.max(0, ...lines.filter((l) => !l.sys).map((l) => label(l).length)) : 0;
+    const re = q ? new RegExp(esc(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'ig') : null;
+    const head = [...(ml.total > ml.shown ? [`Showing the newest ${ml.shown} of ${ml.total} pods (capped so the view stays responsive), the last 200 lines of each.`] : []), ...ml.notes].map((n) => `<span class="l-note">${esc(n)}</span>`);
+    const rows = lines.map((l) => {
+      if (l.sys) return `<span class="l-note">${esc(l.text)}</span>`;
+      const cls = /\b(error|fatal|panic|exception|fail)/i.test(l.text) ? 'l-err' : /\bwarn/i.test(l.text) ? 'l-warn' : '';
+      let txt = esc(l.text); if (re) txt = txt.replace(re, (x) => `<mark>${x}</mark>`);
+      const pre = ml.prefix ? `<span class="l-pod" data-i="${l.i}" style="color:${this.mlColor(l.i)}">${esc(label(l).padEnd(width))}</span> ` : '';
+      return `<span class="l-ts">${esc(l.ts.slice(11, 23))}</span> ${pre}<span class="${cls}">${txt}</span>`;
+    });
+    if (!rows.length && !head.length) { body.textContent = ml.ended ? 'No pods found for this workload (or none has started yet).' : 'Waiting for log lines…'; return; }
+    body.innerHTML = [...head, ...rows, ...(ml.ended ? ['<span class="l-note">— all streams ended —</span>'] : [])].join('\n');
+    if (stick || this.logFollow) body.scrollTop = body.scrollHeight;
+    if (this.find.open) this.runFind(false);
   }
 
   /* ---- find inside the open YAML / describe / logs view ---- */
@@ -1244,6 +1339,11 @@ setInterval(() => { if (!document.hidden) APP.panes.forEach((p) => p.refreshTop(
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) APP.panes.forEach((p) => p.setLive('off')); else APP.panes.forEach((p) => p.refresh(false));
 });
+/* merged multi-pod logs (see Pane.startMergedLogs) */
+const WORKLOAD_LOG_KINDS = new Set(['deployments', 'statefulsets', 'daemonsets', 'replicasets', 'jobs', 'cronjobs', 'services']);
+const MLCOL = ['#ff9b54', '#7fd1b9', '#8ab4ff', '#e6a7ff', '#f2d36b', '#ff7b9c', '#7bdcff', '#b5e86b', '#d4a37a', '#a3a8ff'];
+const normTs = (ts) => ts.replace(/\.(\d+)Z$/, (_m, f) => `.${f.padEnd(9, '0')}Z`); // kubectl trims trailing zeros: pad so timestamps compare as strings
+kube.onMlogs((msg) => { const p = APP.panes.find((q) => q.ml && q.ml.id === msg.id); if (p) p.mlData(msg); });
 kube.onLogs((msg) => {
   const p = APP.panes.find((q) => q.logId === msg.id); if (!p) return;
   if (msg.t === 'end') p.logBuf.push('— stream ended —'); else p.logBuf.push(...msg.d.split('\n').filter(Boolean));
@@ -1331,7 +1431,7 @@ function help() {
   const rows = [
     S('Navigate'), [':', 'jump to any resource type the cluster serves (po, deploy, svc, ep, pdb, role, httproute, certificate…)'], [':api', 'browse every resource type of the cluster: Enter opens one'], [':ctx  or  :context', 'switch cluster context for this pane'], [':ns', 'namespaces view  ·  ":ns name" switches namespace'],
     ['/', 'filter rows (prefix ! to invert)'], ['↑ ↓  /  j k', 'move selection'], ['Enter', 'open (pod → containers, namespace → its pods, CRD → its resources, else describe)'], ['→  (on a resource)', 'open the side pane and step into it: ↑ ↓ scroll the document (or pick a container on pods), ← close it and go back to the list'], ['Esc', 'close / clear filters'],
-    S('Inspect'), ['/  or  ⌘F', 'find inside the open YAML / describe / logs view'], ['↵  ⇧↵  ·  n  N  ·  ⌘G  ⌘⇧G', 'next / previous match'], ['d', 'describe'], ['y', 'YAML'], ['c', 'containers of the pod'], ['x', 'decode a secret (Secrets view) · values stay on screen, never sent to Claude'], ['s', 'shell into a container (pods)  ·  scale (deployments)'], ['Ctrl+D', 'in the shell: exit and return to the containers (every key goes to the shell)'], ['l', 'logs (pods)'], ['a', 'ask Claude about the marked text'], ['s', 'scale'], ['r', 'rolling restart'], ['Ctrl+D', 'delete (in the list)'],
+    S('Inspect'), ['/  or  ⌘F', 'find inside the open YAML / describe / logs view'], ['↵  ⇧↵  ·  n  N  ·  ⌘G  ⌘⇧G', 'next / previous match'], ['d', 'describe'], ['y', 'YAML'], ['c', 'containers of the pod'], ['x', 'decode a secret (Secrets view) · values stay on screen, never sent to Claude'], ['s', 'shell into a container (pods)  ·  scale (deployments)'], ['Ctrl+D', 'in the shell: exit and return to the containers (every key goes to the shell)'], ['l', 'logs (pods)  ·  on a deployment, statefulset, daemonset, replicaset, job, cronjob or service: one merged, colour-coded stream of its newest 20 pods (click a pod chip to hide it)'], ['a', 'ask Claude about the marked text'], ['s', 'scale'], ['r', 'rolling restart'], ['Ctrl+D', 'delete (in the list)'],
     S('Panes'), ['⇧⌘A', 'link / unlink all panes: a resource jump (:po, :deploy …) then applies to every pane; cluster, namespace and filters stay per pane'], ['⌘D', 'new pane beside (to the right, copies the current scope)'], ['⇧⌘D', 'new pane below'], ['⌘W', 'close pane'], ['drag a pane header', 'move it: drop on an edge to split there, in the middle to swap'], ['drag a divider', 'resize panes'], ['⌘]', 'focus pane to the right'], ['⌘[', 'focus pane to the left'], ['click a tile', 'filter pods; click several to combine'], ['click the resource chip', 'same as :  (jump to a resource)'],
   ].map((r) => (typeof r === 'string' ? r : R(r))).join('');
   modal(`<h3>Firedog shortcuts</h3><table>${rows}</table><div class="row"><button id="mNo" class="primary">Got it</button></div>`, (c) => { const b = c.querySelector('#mNo'); b.onclick = () => closeModal(); b.focus(); });
