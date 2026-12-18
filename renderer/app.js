@@ -390,12 +390,13 @@ const PANE_HTML = `
     <div class="twrap"><table><thead></thead><tbody></tbody></table><div class="empty" hidden></div></div>
   </div>
   <aside class="drawer" hidden>
-    <div class="dh"><div><div class="dtitle"></div><div class="dsub"></div></div><div class="dtabs"></div><button class="dclose" title="Close (Esc)">✕</button></div>
+    <div class="dh"><div><div class="dtitle"></div><div class="dsub"></div></div><div class="dtabs"></div><button class="dedit" title="Edit this resource: dry-run and diff before anything is applied (e)">✎ Edit</button><button class="dclose" title="Close (Esc)">✕</button></div>
     <div class="dtools"></div>
     <div class="dfind" hidden><input class="fq" placeholder="Find in view…" spellcheck="false"><span class="fcount muted"></span><button class="fprev" title="Previous match (⇧↵ · N · ⌘⇧G)">↑</button><button class="fnext" title="Next match (↵ · n · ⌘G)">↓</button><button class="fcase" title="Match case">Aa</button><button class="frx" title="Regular expression">.*</button><button class="fclose" title="Close (Esc)">✕</button></div>
     <pre class="dbody"></pre>
     <div class="dcont" hidden></div>
     <div class="dterm" hidden></div>
+    <div class="dedit-wrap" hidden><textarea class="etext" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Manifest editor"></textarea><div class="ediff" hidden></div></div>
   </aside>
 </div>`;
 
@@ -445,6 +446,7 @@ class Pane {
     };
     this.$('.pfilters').onclick = () => { this.clearFilters(); };
     this.$('.dclose').onclick = () => this.closeDrawer();
+    this.$('.dedit').onclick = () => this.doEdit();
     this.$('.dtabs').onclick = (e) => { const b = e.target.closest('button'); if (b) this.openDrawer(b.dataset.t); };
     this.$('.kindchip').onclick = () => openBar(':');
     this.$('.twrap').addEventListener('mousedown', () => { if (this.drawerFocus) this.setDrawerFocus(false); });
@@ -664,9 +666,11 @@ class Pane {
 
   /* ---- drawer ---- */
   canFind() { return !!this.drawer && ['yaml', 'describe', 'logs', 'decoded'].includes(this.drawer.tab); }
-  showView(v) { this.$('.dbody').hidden = v !== 'text'; this.$('.dcont').hidden = v !== 'cont'; this.$('.dterm').hidden = v !== 'term'; }
+  showView(v) { this.$('.dbody').hidden = v !== 'text'; this.$('.dcont').hidden = v !== 'cont'; this.$('.dterm').hidden = v !== 'term'; this.$('.dedit-wrap').hidden = true; }
   openDrawer(tab) {
     const o = this.cur(); if (!o || this.k.isApiList) return; // the type list is for opening types (Enter), there is nothing to describe
+    if (tab === 'edit' && !this.editAllowed()) return;
+    if (this.edit && this.editGuard(tab)) return; // unsaved edit: ask before leaving it
     if (this.k.sensitive && tab === 'describe') tab = 'yaml'; // describe can print the contents of secret-like types
     const isPod = this.kind === 'pods';
     if (['logs', 'containers', 'shell'].includes(tab) && !isPod) return toast(`${tab} is available on pods`);
@@ -691,6 +695,8 @@ class Pane {
     this.showView(tab === 'containers' ? 'cont' : tab === 'shell' ? 'term' : 'text');
     const bd = this.$('.dbody'); if (tab === 'decoded' || this.k.sensitive) bd.setAttribute('data-secret', '1'); else bd.removeAttribute('data-secret'); // secret-like types stay out of Ask Claude too
     if (tab !== 'decoded') this.decoded = null; // decoded values never outlive their view
+    this.$('.dedit').classList.toggle('on', tab === 'edit');
+    if (tab === 'edit') return this.openEdit();
     if (tab === 'containers') return this.renderContainers();
     if (tab === 'shell') return this.openShell();
     if (tab === 'decoded') return this.openDecoded();
@@ -705,6 +711,7 @@ class Pane {
     });
   }
   closeDrawer(silent) {
+    if (this.edit && this.editClosing(silent)) return; // unsaved edit: ask first
     const was = !!this.drawer; this.stopLogs(); this.killShell(); this.decoded = null; this.setDrawerFocus(false); this.drawer = null; this.$('.drawer').hidden = true; this.el.classList.remove('has-drawer'); this.find.open = false; this.syncFindBar();
     if (was && !silent) this.render();
   }
@@ -769,6 +776,7 @@ class Pane {
   drawerKey(e, gArmed) { // keys while the side pane has focus -> true when handled
     const d = this.drawer; if (!d) return false;
     if (d.tab === 'containers') return this.containerKey(e);
+    if (d.tab === 'edit') return this.editKey(e);
     if (!['yaml', 'describe', 'logs', 'decoded'].includes(d.tab)) return false;
     const body = this.$('.dbody'), line = 44, page = Math.max(120, body.clientHeight * 0.9);
     const follow = (on) => { if (d.tab === 'logs') { this.logFollow = on; this.$('.lgF')?.classList.toggle('on', on); } }; // scrolling up in live logs stops auto-follow
@@ -1323,6 +1331,168 @@ hints.onmousedown = (e) => { const d = e.target.closest('div'); if (!d) return; 
 cmd.onblur = () => setTimeout(() => (hints.hidden = true), 100);
 
 /* =====================================================================
+   guarded edit (e): editor -> server-side dry run + diff -> confirmation -> replace pinned to the resourceVersion
+   Everything that matters for safety is enforced again in main.js (edit:review / edit:apply); this is the flow around it.
+   ===================================================================== */
+const EDIT_MAX = 1024 * 1024;
+function lineDiff(a, b) { // [[' ' | '+' | '-', line]]; common head and tail are trimmed first so a big object with a small change stays cheap
+  const x = a.split('\n'), y = b.split('\n');
+  let p = 0; while (p < x.length && p < y.length && x[p] === y[p]) p++;
+  let q = 0; while (q < x.length - p && q < y.length - p && x[x.length - 1 - q] === y[y.length - 1 - q]) q++;
+  const xm = x.slice(p, x.length - q), ym = y.slice(p, y.length - q), ops = [];
+  for (let i = 0; i < p; i++) ops.push([' ', x[i]]);
+  if (xm.length * ym.length > 4e6) { xm.forEach((l) => ops.push(['-', l])); ym.forEach((l) => ops.push(['+', l])); } // too big for the table: show it as a replacement
+  else {
+    const n = xm.length, k = ym.length, w = k + 1, dp = new Uint32Array((n + 1) * w);
+    for (let i = n - 1; i >= 0; i--) for (let j = k - 1; j >= 0; j--) dp[i * w + j] = xm[i] === ym[j] ? dp[(i + 1) * w + j + 1] + 1 : Math.max(dp[(i + 1) * w + j], dp[i * w + j + 1]);
+    let i = 0, j = 0;
+    while (i < n && j < k) { if (xm[i] === ym[j]) { ops.push([' ', xm[i]]); i++; j++; } else if (dp[(i + 1) * w + j] >= dp[i * w + j + 1]) ops.push(['-', xm[i++]]); else ops.push(['+', ym[j++]]); }
+    while (i < n) ops.push(['-', xm[i++]]);
+    while (j < k) ops.push(['+', ym[j++]]);
+  }
+  for (let i = x.length - q; i < x.length; i++) ops.push([' ', x[i]]);
+  return ops;
+}
+function diffView(ops, around = 3) { // changed lines with a little context, as HTML, plus counts and the changed lines as text
+  const show = ops.map(() => false); let add = 0, del = 0;
+  ops.forEach(([t], i) => { if (t === ' ') return; if (t === '+') add++; else del++; for (let k = Math.max(0, i - around); k <= Math.min(ops.length - 1, i + around); k++) show[k] = true; });
+  let html = '', gap = false; const changed = [];
+  ops.forEach(([t, s], i) => {
+    if (!show[i]) { gap = true; return; }
+    if (gap && html) html += '<span class="d-gap">⋯</span>';
+    gap = false;
+    html += `<span class="d-${t === '+' ? 'add' : t === '-' ? 'del' : 'ctx'}">${t} ${esc(s)}</span>`;
+    if (t !== ' ') changed.push(`${t} ${s.trim()}`);
+  });
+  return { html, add, del, changed };
+}
+const sameObj = (o, e) => !!o && m(o).name === e.name && (m(o).namespace || '') === (e.ns || '');
+
+Object.assign(Pane.prototype, {
+  editBlocked() { // why this kind can't be edited here ('' = it can)
+    if (this.kind === 'secrets' || this.k.sensitive) return 'Secrets are not editable here';
+    if (this.k.verbs && !this.k.verbs.includes('update')) return `${this.k.label} objects cannot be edited`;
+    return '';
+  },
+  editAllowed() { const why = this.editBlocked(); if (why) toast(why, true); return !why; },
+  doEdit() {
+    if (!this.cur()) return;
+    if (this.k.isApiList) return toast('This list is read-only: press Enter to open a type');
+    this.openAndFocus('edit');
+  },
+  editDirty() { return !!this.edit && this.edit.orig !== null && this.$('.etext').value !== this.edit.orig; },
+  askDiscard(e, title = 'Discard unsaved edits?') {
+    return confirmBox(title, `${e.name}${e.ns ? ' in ' + e.ns : ''}\n\nYour changes have not been applied and will be lost.`, 'Discard');
+  },
+  editFocus() { const ta = this.$('.etext'); if (this.edit && !ta.disabled && !this.$('.dedit-wrap').hidden) { this.setDrawerFocus(true); ta.focus(); } },
+  editGuard(tab) { // openDrawer while an edit is open -> true when handled here (waiting for the person's answer)
+    const e = this.edit, o = this.cur(), same = sameObj(o, e);
+    if (same && tab === 'edit') { this.editFocus(); return true; }
+    if (!this.editDirty()) { this.edit = null; return false; }
+    this.askDiscard(e).then((ok) => {
+      if (ok) { this.edit = null; this.openDrawer(tab); return; }
+      const i = this.rows.findIndex((r) => sameObj(r, e)); // stay with the object being edited
+      if (i >= 0 && i !== this.sel) { this.sel = i; this.render(); this.$('tbody tr.sel')?.scrollIntoView({ block: 'nearest' }); }
+      this.editFocus();
+    });
+    return true;
+  },
+  editClosing(silent) { // closeDrawer with an edit open -> true when the close waits for an answer
+    const e = this.edit;
+    if (!this.editDirty()) { this.edit = null; return false; }
+    if (silent) { toast(`Discarded the unsaved edit of ${e.name}`, true); this.edit = null; return false; } // the cluster / type was switched on purpose
+    this.askDiscard(e).then((ok) => { if (!ok) return this.editFocus(); this.edit = null; this.closeDrawer(); });
+    return true;
+  },
+  async openEdit() {
+    const d = this.drawer, ta = this.$('.etext');
+    const e = (this.edit = { ctx: this.ctx, ns: d.ns, name: d.name, kind: d.kind, orig: null, reviewed: null, busy: false });
+    this.$('.dbody').hidden = true; this.$('.dcont').hidden = true; this.$('.dterm').hidden = true; this.$('.dedit-wrap').hidden = false;
+    ta.value = ''; ta.disabled = true;
+    ta.oninput = () => { e.reviewed = null; this.editDiff(''); this.editSync(); };
+    ta.onkeydown = (ev) => { if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') { ev.preventDefault(); this.editReview(); } };
+    this.editDiff('');
+    const tools = this.$('.dtools');
+    tools.innerHTML = '<button class="eRev primary" disabled>Review changes</button><button class="eApp" disabled>Apply…</button><button class="eRel">Reload</button><span class="ehint hint"></span>';
+    tools.querySelector('.eRev').onclick = () => this.editReview();
+    tools.querySelector('.eApp').onclick = () => this.editApply();
+    tools.querySelector('.eRel').onclick = () => this.editReload();
+    this.editSync();
+    const r = await kube.editLoad(e.ctx, e.ns, e.kind, e.name);
+    if (this.edit !== e) return;
+    if (!r.ok) { this.editDiff(`<div class="e-bad">${esc(r.error)}</div>`); this.editSync(); return; }
+    e.orig = r.data.text; ta.value = e.orig; ta.disabled = false;
+    this.editSync();
+    if (this.drawerFocus) ta.focus();
+  },
+  editSync() { // enable / disable the buttons from the current state
+    const e = this.edit; if (!e || !this.$('.eRev')) return;
+    const dirty = this.editDirty();
+    this.$('.eRev').disabled = !(e.orig !== null && dirty && !e.busy);
+    this.$('.eApp').disabled = !(e.reviewed && e.reviewed.changes > 0 && !e.busy);
+    this.$('.ehint').textContent = e.busy ? 'working…' : e.orig === null ? '' : dirty ? 'Unsaved edit · review runs a server-side dry run, nothing is applied until you confirm (⌘↵ review)' : 'Edit the manifest, then review the changes (status is read-only and not shown)';
+  },
+  editDiff(html) { const el = this.$('.ediff'); el.innerHTML = html; el.hidden = !html; },
+  async editReview() {
+    const e = this.edit; if (!e || e.orig === null || e.busy) return;
+    const ta = this.$('.etext'), text = ta.value;
+    if (text === e.orig) return toast('No changes yet');
+    if (new Blob([text]).size > EDIT_MAX) { this.editDiff('<div class="e-bad">The manifest is larger than 1 MB.</div>'); return; }
+    e.busy = true; e.reviewed = null; this.editSync(); this.editDiff('<div class="muted">Asking the server to dry-run this edit…</div>');
+    const r = await kube.editReview(e.ctx, e.ns, e.kind, e.name, text);
+    if (this.edit !== e) return;
+    e.busy = false;
+    if (ta.value !== text) { this.editSync(); return; } // typed again while waiting: that answer is about older text
+    if (!r.ok) { this.editDiff(`<div class="e-bad">This edit was not accepted. Nothing was applied.</div><pre class="e-err">${esc(r.error)}</pre>`); this.editSync(); return; }
+    const v = diffView(lineDiff(r.data.before, r.data.after)), n = v.add + v.del;
+    const more = v.changed.length > 12 ? `\n… ${v.changed.length - 12} more changed lines` : '';
+    e.reviewed = { text, changes: n, summary: `${v.add} line${v.add === 1 ? '' : 's'} added, ${v.del} removed:\n${v.changed.slice(0, 12).join('\n')}${more}` };
+    this.editDiff(n ? `<div class="e-head">Dry run passed. What would change (<span class="d-addt">+${v.add}</span> <span class="d-delt">-${v.del}</span>):</div><pre class="e-diff">${v.html}</pre>` : '<div class="e-head">Dry run passed, but the server reports no difference. Nothing to apply.</div>');
+    this.editSync();
+    if (n) this.$('.eApp').focus();
+  },
+  async editApply() {
+    const e = this.edit, rv = e && e.reviewed, ta = this.$('.etext');
+    if (!rv || e.busy) return toast('Review the changes first');
+    if (rv.text !== ta.value) return toast('The text changed since the review: review again', true);
+    const crit = isCritical(e.kind), prod = envOf(e.ctx) === 'prod';
+    const what = `${e.name}${e.ns ? ' in ' + e.ns : ''}\non ${e.ctx}${this.prodNote()}\n\n${rv.summary}${crit ? '\n\n⚠ Cluster-critical type: a wrong change can break the whole cluster.' : ''}`;
+    const title = `Apply changes to ${this.k.label.replace(/s$/, '')}?`;
+    const ok = crit || prod ? await typeBox(title, what, e.name, 'Apply') : await confirmBox(title, what, 'Apply'); // production and critical types: type the name
+    if (!ok) { this.editFocus(); return; }
+    if (this.edit !== e || ta.value !== rv.text) return toast('The edit changed while the dialog was open: review again', true);
+    e.busy = true; this.editSync();
+    const r = await kube.editApply(e.ctx, e.ns, e.kind, e.name, rv.text);
+    e.busy = false;
+    if (!r.ok) {
+      if (this.edit === e) { e.reviewed = null; this.editDiff(`<div class="e-bad">Not applied.</div><pre class="e-err">${esc(r.error)}</pre>`); this.editSync(); }
+      return toast(r.error.split('\n')[0], true);
+    }
+    toast(r.data.message);
+    if (this.edit === e) { this.edit = null; if (this.drawer && this.drawer.tab === 'edit') this.openDrawer('yaml'); } // show the stored result
+    this.nextPoll = 0; this.refresh(false);
+  },
+  async editReload() {
+    const e = this.edit; if (!e || e.busy) return;
+    if (this.editDirty() && !(await this.askDiscard(e, 'Reload and discard your edits?'))) return;
+    if (this.edit === e) this.openEdit();
+  },
+  editKey(e) { // keys while the side pane has focus in edit mode (the textarea itself takes its own keys) -> true when handled
+    const ae = document.activeElement, btn = ae && ae.tagName === 'BUTTON' && this.$('.drawer').contains(ae) ? ae : null;
+    if (btn && (e.key === 'Enter' || e.key === ' ')) { btn.click(); return true; }
+    const ta = this.$('.etext');
+    switch (e.key) {
+      case 'ArrowLeft': case 'h': case 'Escape': this.closeDrawer(); return true;
+      case 'Enter': case 'i': this.editFocus(); return true;
+      case 'ArrowDown': case 'j': ta.scrollTop += 44; return true;
+      case 'ArrowUp': case 'k': ta.scrollTop -= 44; return true;
+      case ':': case '/': case '?': return false;
+      default: return e.key.length === 1; // plain letters must not trigger list actions (delete, restart…) while an edit is open
+    }
+  },
+});
+
+/* =====================================================================
    help
    ===================================================================== */
 function help() {
@@ -1332,6 +1502,7 @@ function help() {
     S('Navigate'), [':', 'jump to any resource type the cluster serves (po, deploy, svc, ep, pdb, role, httproute, certificate…)'], [':api', 'browse every resource type of the cluster: Enter opens one'], [':ctx  or  :context', 'switch cluster context for this pane'], [':ns', 'namespaces view  ·  ":ns name" switches namespace'],
     ['/', 'filter rows (prefix ! to invert)'], ['↑ ↓  /  j k', 'move selection'], ['Enter', 'open (pod → containers, namespace → its pods, CRD → its resources, else describe)'], ['→  (on a resource)', 'open the side pane and step into it: ↑ ↓ scroll the document (or pick a container on pods), ← close it and go back to the list'], ['Esc', 'close / clear filters'],
     S('Inspect'), ['/  or  ⌘F', 'find inside the open YAML / describe / logs view'], ['↵  ⇧↵  ·  n  N  ·  ⌘G  ⌘⇧G', 'next / previous match'], ['d', 'describe'], ['y', 'YAML'], ['c', 'containers of the pod'], ['x', 'decode a secret (Secrets view) · values stay on screen, never sent to Claude'], ['s', 'shell into a container (pods)  ·  scale (deployments)'], ['Ctrl+D', 'in the shell: exit and return to the containers (every key goes to the shell)'], ['l', 'logs (pods)'], ['a', 'ask Claude about the marked text'], ['s', 'scale'], ['r', 'rolling restart'], ['Ctrl+D', 'delete (in the list)'],
+    ['e', 'edit the resource: review a server-side dry run and diff, then confirm (never secrets; ⌘↵ reviews, type the name on production)'],
     S('Panes'), ['⇧⌘A', 'link / unlink all panes: a resource jump (:po, :deploy …) then applies to every pane; cluster, namespace and filters stay per pane'], ['⌘D', 'new pane beside (to the right, copies the current scope)'], ['⇧⌘D', 'new pane below'], ['⌘W', 'close pane'], ['drag a pane header', 'move it: drop on an edge to split there, in the middle to swap'], ['drag a divider', 'resize panes'], ['⌘]', 'focus pane to the right'], ['⌘[', 'focus pane to the left'], ['click a tile', 'filter pods; click several to combine'], ['click the resource chip', 'same as :  (jump to a resource)'],
   ].map((r) => (typeof r === 'string' ? r : R(r))).join('');
   modal(`<h3>Firedog shortcuts</h3><table>${rows}</table><div class="row"><button id="mNo" class="primary">Got it</button></div>`, (c) => { const b = c.querySelector('#mNo'); b.onclick = () => closeModal(); b.focus(); });
@@ -1489,6 +1660,7 @@ document.addEventListener('keydown', (e) => {
     case 'c': p.openAndFocus('containers'); break;
     case 'a': e.preventDefault(); askShortcut(); break;
     case 's': if (p.kind === 'pods') p.openDrawer('shell'); else p.doScale(); break;
+    case 'e': p.doEdit(); break;
     case 'x': if (p.kind === 'secrets') p.openAndFocus('decoded'); else toast('x decodes secrets: open the Secrets view with :secret'); break;
     case 'r': p.doRestart(); break;
     case 'n': if (p.drawer && p.find.open && p.find.q) p.nav(1); else p.$('.ns').focus(); break;
