@@ -25,18 +25,19 @@ module.exports = {
       t.ok(await t.ev(`!!${P}.$('.drel .rrow .pill.s-ok')`), 'status pills (pods, ready counts) are shown');
       await t.screenshot('deployment-related');
     });
-    await t.test('the header button opens the same view', async () => {
+    await t.test('there is no Related button on the main page; the related tab opens the same view', async () => {
       await t.key('Escape'); await t.waitFor(`!${P}.drawer`);
-      t.eq(await t.ev(`getComputedStyle(${P}.$('.relbtn')).display !== 'none'`), true, 'the button is visible with the side pane closed');
-      await t.ev(`${P}.$('.relbtn').click()`); await ready(); t.eq(await t.ev(`${P}.drawer.name`), 'checkout-api');
-      await t.ev(`${P}.closeDrawer()`); await t.ev(`${P}.openDrawer('describe')`);
+      t.eq(await t.ev(`!!${P}.$('.relbtn') || [...document.querySelectorAll('button')].some((b) => /Related/.test(b.textContent))`), false, 'no header button');
+      await t.ev(`${P}.openDrawer('describe')`);
       await t.ev(`${P}.$('.dtabs button[data-t="related"]').click()`); await ready(); await t.ev(`${P}.setDrawerFocus(true)`);
     });
     await t.test('arrows pick an entry and Enter jumps to that object', async () => {
       await t.key('ArrowDown'); // ReplicaSet -> first pod
       t.eq(await t.ev(`${P}.rel.flat[${P}.rel.sel].kind`), 'pods');
-      await t.key('Enter'); await kindIs('pods', 'checkout-api-7d9f8b6c4-q8w1n'); await ready();
-      t.eq(await t.ev(`${P}.filter`), 'checkout-api-7d9f8b6c4-q8w1n', 'the pane is filtered to that name');
+      await t.key('Enter'); await kindIs('pods', 'checkout-api-7d9f8b6c4-q8w1n');
+      t.eq(await t.ev(`${P}.drawer`), null, 'the main page shows the resource: the side pane is closed'); t.eq(await t.ev(`${P}.filter`), '', 'and the list is not filtered down to it');
+      t.ok(await t.ev(`${P}.rows.length > 1`), 'the whole list is there around the selected row');
+      await t.key('X'); await ready();
     });
     await t.test('a pod shows its owner chain, services, config, volume, account and node', async () => {
       const g = await titles();
@@ -46,8 +47,8 @@ module.exports = {
       await t.screenshot('pod-related');
     });
     await t.test('Backspace goes back to where you came from', async () => {
-      await t.key('Backspace'); await kindIs('deployments', 'checkout-api'); await ready();
-      t.eq(await t.ev(`${P}.drawer.name`), 'checkout-api');
+      await t.key('Backspace'); await kindIs('deployments', 'checkout-api');
+      t.eq(await t.ev(`${P}.drawer`), null, 'back on the main page, side pane closed');
     });
     await t.test('services list their pods, endpoints, ingresses and routes', async () => {
       await t.ev(`${P}.setKind('services')`); await t.waitFor(`${P}.kind === 'services' && ${P}.items.length`);
@@ -79,7 +80,7 @@ module.exports = {
       t.eq((await names('Pods using it')).length, 2); t.eq(await names('Workloads using it'), ['checkout-api']);
       await t.ev(`${P}.setKind('persistentvolumeclaims')`); await t.waitFor(`${P}.kind === 'persistentvolumeclaims' && ${P}.items.length`); await select('checkout-cache'); await t.key('X'); await ready();
       t.eq(await names('Volume'), ['pv-checkout-cache']); t.eq((await names('Pods using it')).length, 2);
-      await t.key('Enter'); await kindIs('persistentvolumes', 'pv-checkout-cache'); await ready();
+      await t.key('Enter'); await kindIs('persistentvolumes', 'pv-checkout-cache'); t.eq(await t.ev(`${P}.drawer`), null); await t.key('X'); await ready();
       t.eq(await names('Claim'), ['checkout-cache'], 'the PV points back at its claim');
     });
     await t.test('a node lists its pods; jumping to one in another namespace switches the namespace', async () => {

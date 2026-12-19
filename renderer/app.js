@@ -906,8 +906,10 @@ class Pane {
     this.filter = e.name; this.sel = 0; this.renderHead(); this.render();
     const idx = this.rows.findIndex((o) => m(o).name === e.name && (!m(o).namespace || !e.ns || m(o).namespace === e.ns));
     if (idx < 0) return toast(`${kd.label} ${e.name} was not found (deleted, or not allowed to list)`, true);
-    this.sel = idx; this.render(); this.$('tbody tr.sel')?.scrollIntoView({ block: 'nearest' });
-    this.openAndFocus('related'); this.renderRelated(true);
+    // show it in the main list: the whole list again (not filtered down to this name), its row selected, the side pane closed
+    this.filter = ''; this.render();
+    const at = this.rows.findIndex((o) => m(o).name === e.name && (!m(o).namespace || !e.ns || m(o).namespace === e.ns));
+    this.sel = at < 0 ? idx : at; this.renderHead(); this.render(); this.$('tbody tr.sel')?.scrollIntoView({ block: 'center' });
   }
   relBackGo() {
     const b = (this.relBack || []).pop();
@@ -1220,7 +1222,7 @@ class Pane {
 
 const TILES = { ok: { label: 'healthy' }, warn: { label: 'pending/starting' }, bad: { label: 'failing' }, restarts: { label: 'restarts' } };
 
-// Related resources: the side-pane view and the always-visible header button are created here, so the shared pane template stays untouched.
+// Related resources: the side-pane view is created here, so the shared pane template stays untouched.
 function wireRelated(pane) {
   const host = document.createElement('div'); host.className = 'drel';
   pane.$('.dcont').after(host);
@@ -1228,10 +1230,6 @@ function wireRelated(pane) {
     const row = e.target.closest('.rrow'); if (!row || window.getSelection().toString() || !pane.rel) return;
     pane.rel.sel = +row.dataset.i; pane.setDrawerFocus(true); pane.relJump(pane.rel.flat[pane.rel.sel]);
   };
-  const b = document.createElement('button'); b.className = 'relbtn'; b.textContent = '⎇ Related';
-  b.title = 'What is the selected resource connected to? Owners, children, services, config, nodes … (X)';
-  b.onclick = () => pane.relOpen();
-  pane.$('.prow2').append(b);
 }
 
 function colorYaml(t) {
@@ -1705,7 +1703,7 @@ function help() {
     S('Navigate'), [':', 'jump to any resource type the cluster serves (po, deploy, svc, ep, pdb, role, httproute, certificate…)'], [':api', 'browse every resource type of the cluster: Enter opens one'], [':ctx  or  :context', 'switch cluster context for this pane'], [':ns', 'namespaces view  ·  ":ns name" switches namespace'],
     ['/', 'filter rows (prefix ! to invert)'], ['↑ ↓  /  j k', 'move selection'], ['Enter', 'open (pod → containers, namespace → its pods, CRD → its resources, else describe)'], ['→  (on a resource)', 'open the side pane and step into it: ↑ ↓ scroll the document (or pick a container on pods), ← close it and go back to the list'], ['Esc', 'close / clear filters'],
     S('Inspect'), ['/  or  ⌘F', 'find inside the open YAML / describe / logs view'], ['↵  ⇧↵  ·  n  N  ·  ⌘G  ⌘⇧G', 'next / previous match'], ['d', 'describe'], ['y', 'YAML'], ['c', 'containers of the pod'], ['x', 'decode a secret (Secrets view) · values stay on screen, never sent to Claude'], ['s', 'shell into a container (pods)  ·  scale (deployments)'], ['Ctrl+D', 'in the shell: exit and return to the containers (every key goes to the shell)'], ['l', 'logs (pods)  ·  on a deployment, statefulset, daemonset, replicaset, job, cronjob or service: one merged, colour-coded stream of its newest 20 pods (click a pod chip to hide it)'], ['a', 'ask Claude about the marked text'], ['o', 'open the resource\'s ArgoCD application in the browser (needs the argocd.argoproj.io/tracking-id annotation)  ·  :argocd sets the ArgoCD addresses'], ['⇧A', 'ask Lily about the selected resource (collects YAML, describe, events, owners, logs; shows what it gathered first)'], ['✦ Summarize', 'in the logs tab: Lily groups repeated lines and lists error classes'], ['s', 'scale'], ['r', 'rolling restart'], ['Ctrl+D', 'delete (in the list)'],
-    S('Related resources'), ['X  (or the ⎇ Related button)', 'what is the selected resource connected to? owners, children, services / ingresses / routes, config it uses, node, volumes, autoscaler. ↑ ↓ pick, ↵ jumps to it (any kind, any namespace), ⌫ goes back'],
+    S('Related resources'), ['X  (or the related tab)', 'what is the selected resource connected to? owners, children, services / ingresses / routes, config it uses, node, volumes, autoscaler. ↑ ↓ pick, ↵ jumps to it (any kind, any namespace), ⌫ goes back'],
     ['e', 'edit the resource: review a server-side dry run and diff, then confirm (never secrets; ⌘↵ reviews, type the name on production)'],
     S('Panes'), ['⇧⌘A', 'link / unlink all panes: a resource jump (:po, :deploy …) then applies to every pane; cluster, namespace and filters stay per pane'], ['⌘D', 'new pane beside (to the right, copies the current scope)'], ['⇧⌘D', 'new pane below'], ['⌘W', 'close pane'], ['drag a pane header', 'move it: drop on an edge to split there, in the middle to swap'], ['drag a divider', 'resize panes'], ['⌘]', 'focus pane to the right'], ['⌘[', 'focus pane to the left'], ['click a tile', 'filter pods; click several to combine'], ['click the resource chip', 'same as :  (jump to a resource)'],
   ].map((r) => (typeof r === 'string' ? r : R(r))).join('');
