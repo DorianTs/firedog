@@ -19,6 +19,12 @@ module.exports = {
       t.eq(await cols(), 'Name,Age');
     });
 
+    await t.test('discovery reads the verbs the way kubectl prints them (comma-separated), so editing and deleting stay possible', async () => {
+      const r = await t.ev(`kube.resources('${CTX}')`); t.ok(r.ok, r.error);
+      const dep = r.data.find((x) => x.id === 'deployments.apps'), cs = r.data.find((x) => x.id === 'componentstatuses');
+      t.ok(dep && ['get', 'list', 'update', 'delete'].every((v) => dep.verbs.includes(v)), `deployments verbs: ${dep && dep.verbs}`); t.eq(cs.verbs, ['get', 'list'], 'read-only types stay read-only');
+    });
+
     await t.test('types without a hand-written view are found in the command bar by name, short name and kind', async () => {
       for (const [q, want] of [['endpoints', 'Endpoints'], ['pdb', 'PodDisruptionBudget'], ['role', 'Role'], ['cert', 'Certificate'], ['sealedsecret', 'SealedSecret'], ['cs', 'ComponentStatus']]) {
         const l = await hint(q); t.ok(l[0] && l[0].includes(want), `:${q} → ${l[0]}`);
@@ -52,7 +58,7 @@ module.exports = {
       await goto('sealedsecrets.bitnami.com');
       const items = await t.ev(`JSON.stringify(${P}.items)`); t.ok(!/CIPHERTEXT|last-applied/.test(items), 'nothing secret-like reached the page');
       await t.ev(`${P}.sel = 0; ${P}.render()`); await t.key('Enter'); await t.waitFor(`${P}.drawer && ${P}.drawer.tab === 'yaml'`);
-      t.eq(await t.ev(`[...${P}.el.querySelectorAll('.dtabs button')].map(b => b.textContent).join()`), 'yaml', 'only the redacted YAML is offered');
+      t.eq(await t.ev(`[...${P}.el.querySelectorAll('.dtabs button')].map(b => b.textContent).join()`), 'yaml,related', 'only the redacted YAML is offered');
       await t.waitFor(`${P}.$('.dbody').textContent.includes('metadata')`); const y = await t.ev(`${P}.$('.dbody').textContent`);
       t.ok(y.includes('<redacted>') && !/CIPHERTEXT|c2VhbGVk/.test(y), 'ciphertext and the last-applied annotation are redacted');
       t.eq(await t.ev(`${P}.$('.dbody').hasAttribute('data-secret')`), true, 'the view is marked as secret');

@@ -26,13 +26,16 @@
         <input id="cmd" placeholder=":  jump to a resource or :ctx   /  filter   ?  help" spellcheck="false" autocomplete="off">
         <div id="cmdHints" hidden></div>
       </div>
+      <div id="lilyBar"><input id="lilyIn" placeholder="Ask Lily anything" spellcheck="false" autocomplete="off" title="Type a question, then Enter or the button. With the box empty it asks the hint being typed. ⇧A opens the Lily window"><button id="lilyGo" title="Ask Lily about the resource you are on">✦ Ask Lily</button></div>
     </header>
 
     <div id="panes"></div>
 
     <footer id="hints">
       <span><kbd>:</kbd> jump</span><span><kbd>:ctx</kbd> cluster</span><span><kbd>/</kbd> filter · find in view</span><span><kbd>↑↓</kbd>/<kbd>j k</kbd> move</span>
-      <span><kbd>↵</kbd>/<kbd>→</kbd> open pane</span><span><kbd>←</kbd> close pane</span><span><kbd>d</kbd> describe</span><span><kbd>c</kbd> containers</span><span><kbd>s</kbd> shell</span><span><kbd>x</kbd> decode secret</span><span><kbd>gg</kbd>/<kbd>G</kbd> top/bottom</span><span><kbd>l</kbd> logs</span><span><kbd>a</kbd> ask Claude</span>
+      <span><kbd>↵</kbd>/<kbd>→</kbd> open pane</span><span><kbd>←</kbd> close pane</span><span><kbd>d</kbd> describe</span><span><kbd>c</kbd> containers</span><span><kbd>s</kbd> shell</span><span><kbd>x</kbd> decode secret</span><span><kbd>gg</kbd>/<kbd>G</kbd> top/bottom</span><span><kbd>l</kbd> logs (merged on workloads)</span><span><kbd>a</kbd> ask Claude</span><span><kbd>⇧A</kbd> ask Lily</span><span><kbd>o</kbd> ArgoCD</span>
+      <span><kbd>X</kbd> related</span>
+      <span><kbd>e</kbd> edit</span>
       <span><kbd>⌘D</kbd> pane beside</span><span><kbd>⇧⌘D</kbd> below</span><span><kbd>⇧⌘A</kbd> link panes</span><span><kbd>⌘W</kbd> close</span><span><kbd>⌘[</kbd><kbd>⌘]</kbd> switch</span><span><kbd>?</kbd> help</span>
     </footer>
   </main>
@@ -41,16 +44,23 @@
 <div id="dropZone" hidden></div>
 <div id="askBtn" hidden>✦ Ask Claude</div>
 <div id="ask" hidden>
-  <div class="ask-h"><b>✦ Ask Claude</b><span id="askCtx" class="muted"></span><button id="askClose" title="Close (Esc)">✕</button></div>
+  <div class="ask-h"><b id="askTitle">✦ Ask Claude</b><span id="askCtx" class="muted"></span><button id="askClose" title="Close (Esc)">✕</button></div>
   <div class="ask-sel-wrap"><div class="ask-label">Marked text <span id="askNote" class="muted"></span></div><pre id="askSel"></pre></div>
+  <div id="lilyData" class="ask-sel-wrap" hidden><div class="ask-label">What Lily collected <span id="lilyNote" class="muted"></span></div><ul id="lilyList"></ul><div id="lilyPriv" class="muted lily-priv">Read-only, and only when you press Ask, only for the labels that are on. Sent only to your local Claude CLI (no tools, no cluster access).</div></div>
+  <div class="lily-quick" hidden>
+    <button data-q="Why is this failing?">Why is this failing?</button>
+    <button data-q="Explain this resource: what it does, how it is configured and anything unusual.">Explain this resource</button>
+    <button data-q="What should I check next? Give concrete kubectl commands.">What should I check next?</button>
+  </div>
   <div class="ask-quick">
     <button data-q="Explain this in plain terms.">Explain</button>
     <button data-q="What looks wrong or unusual here, and what is the likely cause?">What's wrong?</button>
     <button data-q="How do I fix this? Give concrete kubectl commands or manifest changes.">How to fix</button>
   </div>
+  <div id="lilyChips" class="lily-chips" hidden></div>
   <div class="ask-in"><textarea id="askQ" rows="2" placeholder="Ask about the marked text…  (Enter to send)" spellcheck="false"></textarea><button id="askGo" class="primary">Ask</button></div>
   <div id="askOut" class="ask-out"></div>
-  <div class="ask-f muted"><span>Marked text is sent to Claude through your local Claude Code login. No tools, no cluster access.</span><button id="askCopy" hidden>Copy</button></div>
+  <div class="ask-f muted"><span id="askFoot">Marked text is sent to Claude through your local Claude Code login. No tools, no cluster access.</span><button id="askCopy" hidden>Copy</button></div>
 </div>
 <div id="toast" hidden></div>
 <div id="modal" hidden><div class="card" id="modalCard"></div></div>
