@@ -113,9 +113,9 @@ const GATEWAY_CRDS = [
 const OTHER_CRDS = [['certificates.cert-manager.io', 'cert-manager.io', 'Certificate', 'certificates', 'Namespaced']];
 
 /* what `kubectl api-resources --verbs=list -o wide` prints: [plural, short names, apiVersion, namespaced, kind, verbs?] (core first, then groups) */
-const ALL_VERBS = 'create delete deletecollection get list patch update watch';
+const ALL_VERBS = 'create,delete,deletecollection,get,list,patch,update,watch'; // kubectl prints them comma-separated, without brackets
 const API_ROWS = [
-  ['componentstatuses', 'cs', 'v1', false, 'ComponentStatus', 'get list'], ['configmaps', 'cm', 'v1', true, 'ConfigMap'], ['endpoints', 'ep', 'v1', true, 'Endpoints'], ['events', 'ev', 'v1', true, 'Event'],
+  ['componentstatuses', 'cs', 'v1', false, 'ComponentStatus', 'get,list'], ['configmaps', 'cm', 'v1', true, 'ConfigMap'], ['endpoints', 'ep', 'v1', true, 'Endpoints'], ['events', 'ev', 'v1', true, 'Event'],
   ['namespaces', 'ns', 'v1', false, 'Namespace'], ['nodes', 'no', 'v1', false, 'Node'], ['persistentvolumeclaims', 'pvc', 'v1', true, 'PersistentVolumeClaim'],
   ['persistentvolumes', 'pv', 'v1', false, 'PersistentVolume'], ['pods', 'po', 'v1', true, 'Pod', undefined, 'all'], ['secrets', '', 'v1', true, 'Secret'], ['serviceaccounts', 'sa', 'v1', true, 'ServiceAccount'], ['services', 'svc', 'v1', true, 'Service'],
   ['validatingwebhookconfigurations', '', 'admissionregistration.k8s.io/v1', false, 'ValidatingWebhookConfiguration'],
@@ -130,7 +130,7 @@ const API_ROWS = [
 ];
 function apiResourcesTable() {
   const gw = NO_GATEWAY_CRDS.has(ctx) ? [] : GATEWAY_CRDS.map(([, group, kind, plural, scope]) => [plural, '', `${group}/v1`, scope === 'Namespaced', kind]);
-  const rows = [...API_ROWS, ...gw].map((r) => [r[0], r[1], r[2], String(r[3]), r[4], `[${r[5] || ALL_VERBS}]`, r[6] || '']);
+  const rows = [...API_ROWS, ...gw].map((r) => [r[0], r[1], r[2], String(r[3]), r[4], (r[5] || ALL_VERBS), r[6] || '']);
   const head = ['NAME', 'SHORTNAMES', 'APIVERSION', 'NAMESPACED', 'KIND', 'VERBS', 'CATEGORIES'];
   const w = head.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i].length)) + 3); // kubectl pads every column, which is what lets Firedog cut them by header offset
   return [head, ...rows].map((r) => r.map((c, i) => c.padEnd(w[i])).join('').trimEnd()).join('\n') + '\n';

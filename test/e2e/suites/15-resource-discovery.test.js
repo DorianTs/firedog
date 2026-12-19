@@ -19,6 +19,12 @@ module.exports = {
       t.eq(await cols(), 'Name,Age');
     });
 
+    await t.test('discovery reads the verbs the way kubectl prints them (comma-separated), so editing and deleting stay possible', async () => {
+      const r = await t.ev(`kube.resources('${CTX}')`); t.ok(r.ok, r.error);
+      const dep = r.data.find((x) => x.id === 'deployments.apps'), cs = r.data.find((x) => x.id === 'componentstatuses');
+      t.ok(dep && ['get', 'list', 'update', 'delete'].every((v) => dep.verbs.includes(v)), `deployments verbs: ${dep && dep.verbs}`); t.eq(cs.verbs, ['get', 'list'], 'read-only types stay read-only');
+    });
+
     await t.test('types without a hand-written view are found in the command bar by name, short name and kind', async () => {
       for (const [q, want] of [['endpoints', 'Endpoints'], ['pdb', 'PodDisruptionBudget'], ['role', 'Role'], ['cert', 'Certificate'], ['sealedsecret', 'SealedSecret'], ['cs', 'ComponentStatus']]) {
         const l = await hint(q); t.ok(l[0] && l[0].includes(want), `:${q} → ${l[0]}`);

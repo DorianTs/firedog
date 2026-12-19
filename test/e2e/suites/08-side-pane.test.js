@@ -53,5 +53,24 @@ module.exports = {
       await t.key('ArrowDown'); await t.waitFor(`${P}.drawer && ${P}.drawer.name !== ${JSON.stringify(s.pod)}`); t.eq((await S()).sel, 1, 'the arrow moved to the next resource and the pane followed');
       await t.ev(`${P}.$('.dbody').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))`); await t.key('ArrowDown'); s = await S(); t.eq(s.focus, true); t.eq(s.sel, 1, 'now the arrow scrolls instead');
     });
+    await t.test('← → inside the pane move between the tabs at once, even while the current one is still loading', async () => {
+      await t.ev(`${P}.closeDrawer()`); await t.key('Enter'); await t.waitFor(`${P}.drawer && ${P}.drawerFocus`);
+      const tab = () => t.ev(`${P}.drawer && ${P}.drawer.tab`);
+      await t.key('ArrowRight'); await t.key('ArrowRight'); await t.key('ArrowRight'); // three presses in a row, without waiting for anything to load
+      t.eq(await tab(), 'related', 'describe → yaml → logs → related');
+      await t.waitFor(`${P}.rel && ${P}.rel.data`, 15000, 'the related tab'); t.ok(!/Detail line/.test(await t.ev(`${P}.$('.drel').textContent`)), 'a describe that finished late did not paint over it');
+      await t.key('ArrowRight'); t.eq(await tab(), 'related', 'nothing after the last tab');
+      await t.key('ArrowLeft'); t.eq(await tab(), 'logs'); await t.key('ArrowLeft'); await t.key('ArrowLeft'); t.eq(await tab(), 'describe');
+      await t.key('ArrowLeft'); t.eq(await t.ev(`${P}.drawer`), null, '← before the first tab goes back to the list');
+    });
+    await t.test('s in the logs view stops following and follows again, like k9s', async () => {
+      await t.key('Enter'); await t.waitFor(`${P}.drawer && ${P}.drawerFocus`); await t.key('ArrowRight'); await t.key('ArrowRight'); await t.waitFor(`${P}.drawer.tab === 'logs' && ${P}.$('.lgF')`, 10000, 'the logs tab');
+      const on = () => t.ev(`${P}.logFollow`); const was = await on();
+      await t.key('s'); t.eq(await on(), !was, 's flips following'); t.eq(await t.ev(`${P}.$('.lgF').classList.contains('on')`), !was, 'and the button shows it');
+      await t.key('s'); t.eq(await on(), was, 's again flips it back');
+      await t.ev(`${P}.setDrawerFocus(false)`); await t.key('s'); t.eq(await on(), !was, 'it also works while the list has the focus');
+      t.eq(await t.ev(`${P}.drawer.tab`), 'logs', 'and it never opened a shell or a scale dialog'); t.eq(await t.ev(`!document.getElementById('modal').hidden`), false);
+      await t.ev(`${P}.closeDrawer()`);
+    });
   },
 };

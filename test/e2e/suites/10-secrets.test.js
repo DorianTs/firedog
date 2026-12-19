@@ -31,7 +31,7 @@ module.exports = {
       t.eq(await t.ev(`document.getElementById('ask').hidden`), true); t.eq(t.claudeLog().length, 0, 'nothing reached claude');
     });
     await t.test('leaving the view discards the plain-text values', async () => {
-      await t.key('ArrowLeft'); t.eq(await t.ev(`${P}.decoded`), null); await t.key('ArrowDown'); await t.key('Enter'); await t.waitFor(`${P}.drawer`);
+      await t.key('ArrowLeft'); t.eq(await t.ev(`${P}.decoded`), null, '← leaves the decoded tab for the previous one'); await t.key('Escape'); await t.waitFor(`!${P}.drawer`); await t.key('ArrowDown'); await t.key('Enter'); await t.waitFor(`${P}.drawer`);
       t.ok(!(await body()).includes('hunter2'), 'values are gone from the page');
     });
     await t.test('moving to another secret while decoded falls back to the redacted YAML', async () => {

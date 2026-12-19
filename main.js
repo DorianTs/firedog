@@ -56,7 +56,7 @@ function parseApiResources(text) { // `kubectl api-resources -o wide`: columns a
     types.set(id, {
       id, plural, group, version, kind, namespaced: cut(line, 3) === 'true', sensitive: sensitive(id) || SENSITIVE_KIND.test(kind),
       short: cut(line, 1).split(',').filter((x) => /^[a-z0-9-]+$/.test(x)),
-      verbs: cut(line, 5).replace(/[[\]]/g, '').split(/\s+/).filter((x) => /^[a-z]+$/.test(x)),
+      verbs: cut(line, 5).replace(/[[\]]/g, '').split(/[\s,]+/).filter((x) => /^[a-z]+$/.test(x)), // kubectl prints create,delete,get (older versions: [create delete get])
     });
   }
   return types;

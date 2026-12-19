@@ -397,7 +397,7 @@ body.dragging { cursor: grabbing; user-select: none; }
 
 /* ask lily bar (top right) and the labels in the Lily window */
 #lilyBar { margin-left: auto; display: flex; gap: 6px; align-items: center; }
-#lilyIn { width: 330px; }
+#lilyIn { flex: 0 0 300px; width: 300px; }
 #lilyGo { background: linear-gradient(90deg, var(--crimson), var(--ember)); color: #fff; border: 0; border-radius: 999px; padding: 5px 14px; cursor: pointer; font-weight: 700; white-space: nowrap; }
 #lilyGo:hover { filter: brightness(1.12); }
 .lily-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 14px 0; font-size: 12px; }
@@ -407,3 +407,18 @@ body.dragging { cursor: grabbing; user-select: none; }
 .lily-chips .lchip .x:hover { background: var(--crimson); color: #fff; }
 .lily-chips .lchipall { background: none; border: 0; color: var(--gold); cursor: pointer; text-decoration: underline; padding: 2px 4px; font-size: 12px; }
 .lily-chips[hidden] { display: none; }
+
+/* side pane header: the name and its kind/namespace on the left, the actions on the right, the tabs as a bar underneath */
+.dh { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; grid-template-areas: "title argo edit close" "tabs tabs tabs tabs"; align-items: center; gap: 8px; padding: 10px 12px 0; }
+.dh > div:first-child { grid-area: title; min-width: 0; }
+.dtitle { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; word-break: normal; }
+.dsub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+.dargo, .dargo + .dtabs { margin: 0; }
+.dargo { grid-area: argo; min-width: 0; }
+.dedit { grid-area: edit; }
+.dclose { grid-area: close; padding: 3px 9px; }
+.dargo .argobtn, .dedit { padding: 3px 10px; font-size: 12px; }
+.dtabs { grid-area: tabs; margin: 4px 0 -1px; gap: 2px; display: flex; flex-wrap: wrap; }
+.dtabs button { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 6px 12px 7px; color: var(--muted); font-size: 12.5px; }
+.dtabs button:hover:not(.on) { background: none; border-color: transparent; border-bottom-color: var(--line); color: inherit; }
+.dtabs button.on { background: none; border-color: transparent; border-bottom-color: var(--ember); color: var(--gold); font-weight: 650; }
