@@ -26,6 +26,7 @@
         <input id="cmd" placeholder=":  jump to a resource or :ctx   /  filter   ?  help" spellcheck="false" autocomplete="off">
         <div id="cmdHints" hidden></div>
       </div>
+      <div id="lilyBar"><input id="lilyIn" placeholder="Ask Lily anything" spellcheck="false" autocomplete="off" title="Ask Lily (⇧A). Enter, or the button, asks the hint shown when the box is empty"><button id="lilyGo" title="Ask Lily about the resource you are on">✦ Ask Lily</button></div>
     </header>
 
     <div id="panes"></div>
@@ -45,7 +46,7 @@
 <div id="ask" hidden>
   <div class="ask-h"><b id="askTitle">✦ Ask Claude</b><span id="askCtx" class="muted"></span><button id="askClose" title="Close (Esc)">✕</button></div>
   <div class="ask-sel-wrap"><div class="ask-label">Marked text <span id="askNote" class="muted"></span></div><pre id="askSel"></pre></div>
-  <div id="lilyData" class="ask-sel-wrap" hidden><div class="ask-label">What Lily collected <span id="lilyNote" class="muted"></span></div><ul id="lilyList"></ul><div class="muted lily-priv">Read-only. Sent only to your local Claude CLI (no tools, no cluster access) when you press Ask.</div></div>
+  <div id="lilyData" class="ask-sel-wrap" hidden><div class="ask-label">What Lily collected <span id="lilyNote" class="muted"></span></div><ul id="lilyList"></ul><div id="lilyPriv" class="muted lily-priv">Read-only, and only when you press Ask, only for the labels that are on. Sent only to your local Claude CLI (no tools, no cluster access).</div></div>
   <div class="lily-quick" hidden>
     <button data-q="Why is this failing?">Why is this failing?</button>
     <button data-q="Explain this resource: what it does, how it is configured and anything unusual.">Explain this resource</button>
@@ -56,6 +57,7 @@
     <button data-q="What looks wrong or unusual here, and what is the likely cause?">What's wrong?</button>
     <button data-q="How do I fix this? Give concrete kubectl commands or manifest changes.">How to fix</button>
   </div>
+  <div id="lilyChips" class="lily-chips" hidden></div>
   <div class="ask-in"><textarea id="askQ" rows="2" placeholder="Ask about the marked text…  (Enter to send)" spellcheck="false"></textarea><button id="askGo" class="primary">Ask</button></div>
   <div id="askOut" class="ask-out"></div>
   <div class="ask-f muted"><span id="askFoot">Marked text is sent to Claude through your local Claude Code login. No tools, no cluster access.</span><button id="askCopy" hidden>Copy</button></div>

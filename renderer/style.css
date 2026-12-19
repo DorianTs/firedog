@@ -396,3 +396,16 @@ body.dragging { cursor: grabbing; user-select: none; }
 .e-diff span { display: block; }
 .d-add { background: rgba(70, 170, 90, .16); color: #8fe3a0; } .d-del { background: rgba(230, 80, 70, .16); color: #ff9a90; } .d-ctx { color: var(--muted); } .d-gap { color: var(--brown); }
 .d-addt { color: #8fe3a0; } .d-delt { color: #ff9a90; }
+
+/* ask lily bar (top right) and the labels in the Lily window */
+#lilyBar { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+#lilyIn { width: 330px; }
+#lilyGo { background: linear-gradient(90deg, var(--crimson), var(--ember)); color: #fff; border: 0; border-radius: 999px; padding: 5px 14px; cursor: pointer; font-weight: 700; white-space: nowrap; }
+#lilyGo:hover { filter: brightness(1.12); }
+.lily-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 14px 0; font-size: 12px; }
+.lily-chips .lchip { background: var(--panel2); border: 1px solid var(--line); border-radius: 999px; padding: 2px 4px 2px 10px; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.lily-chips .lchip i { font-style: normal; color: var(--muted); margin-right: 3px; }
+.lily-chips .lchip .x { cursor: pointer; margin-left: 5px; padding: 0 6px; border-radius: 999px; color: var(--muted); }
+.lily-chips .lchip .x:hover { background: var(--crimson); color: #fff; }
+.lily-chips .lchipall { background: none; border: 0; color: var(--gold); cursor: pointer; text-decoration: underline; padding: 2px 4px; font-size: 12px; }
+.lily-chips[hidden] { display: none; }
