@@ -97,16 +97,23 @@ module.exports = {
       t.ok(!p.includes('<resource_data>') && !p.includes('Cluster context') && !p.includes('Namespace:') && p.includes('Question: What is a StatefulSet?'), 'a general question carries no cluster context at all');
     });
 
-    await t.test('the bar button on a workload asks the hint shown (Why is this failing?) and the workload summarises its pods', async () => {
+    await t.test('the bar button with an empty box only opens Lily with the hint as a draft; with text in the box it asks right away', async () => {
       await t.ev(`document.getElementById('askClose').click()`); await t.ev(`${P}.setKind('deployments')`);
       await t.waitFor(`${P}.kind === 'deployments' && ${P}.rows.length > 0 && !${P}.loading`, 15000);
       await select('payments-gateway'); await t.key('Enter'); await t.waitFor(`${P}.drawer`);
-      const before = t.claudeLog().length;
-      await t.ev(`lilyHint = 2; paintLilyHint(); document.getElementById('lilyIn').value = ''; document.getElementById('lilyGo').click()`); await t.waitUntil(() => t.claudeLog().length > before, 15000, 'the hint question to send');
-      const p = last().prompt; t.ok(p.includes('Question: Why is this failing?'), 'an empty box asks the hint');
+      let before = t.claudeLog().length;
+      await t.ev(`lilyHint = 2; paintLilyHint(); document.getElementById('lilyIn').value = ''; document.getElementById('lilyGo').click()`);
+      await t.waitFor(`!document.getElementById('ask').hidden && ASK.mode === 'lily'`); await t.sleep(600);
+      t.eq(await t.ev(`document.getElementById('askQ').value`), 'Why is this failing?', 'the hint is the draft, ready to change');
+      t.eq(await t.ev(`ASK.running`), false, 'nothing is running'); t.eq(await t.ev(`ASK.lily.cache`), null, 'nothing was collected'); t.eq(t.claudeLog().length, before, 'nothing was sent');
+      await t.ev(`document.getElementById('askGo').click()`); await t.waitUntil(() => t.claudeLog().length > before, 15000, 'the draft to send when asked');
+      let p = last().prompt; t.ok(p.includes('Question: Why is this failing?'), 'it asks the draft');
       t.ok(p.includes('### Pods of this workload') && p.includes(POD) && p.includes('CrashLoopBackOff'), 'workload pod states');
       t.ok(!p.includes('### Logs:'), 'workloads do not pull logs');
       t.eq(await t.ev(`document.getElementById('askQ').placeholder.includes('Lily')`), true);
+      await t.ev(`document.getElementById('askClose').click()`); before = t.claudeLog().length;
+      await t.ev(`document.getElementById('lilyIn').value = 'how many replicas does it want?'; document.getElementById('lilyGo').click()`); await t.waitUntil(() => t.claudeLog().length > before, 15000, 'typed text to be asked at once');
+      p = last().prompt; t.ok(p.includes('Question: how many replicas does it want?'), 'typed text is asked as is'); t.eq(await t.ev(`document.getElementById('lilyIn').value`), '', 'the box is cleared');
       await t.ev(`document.getElementById('askClose').click()`);
     });
 

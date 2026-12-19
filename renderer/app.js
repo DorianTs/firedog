@@ -1969,8 +1969,8 @@ lilyRetype();
 function lilyBarGo() {
   const p = activePane(); if (!p || !p.ctx) return;
   const t = p.k.isApiList ? null : lilyTarget(p), typed = $('#lilyIn').value.trim();
-  // an empty box asks what the hint says
-  openLily(p, typed || (t ? LILY_ASKS[lilyHint % 3](t.name) : ''));
+  if (typed) openLily(p, typed); // text in the box: ask it right away
+  else { openLily(p); if (ASK.lily && t) { $('#askQ').value = LILY_ASKS[lilyHint % 3](t.name); $('#askQ').select(); } } // empty box: just open Lily with the hint as a draft, you decide what to ask and when
   $('#lilyIn').value = ''; paintLilyHint();
 }
 $('#lilyGo').onclick = lilyBarGo;
