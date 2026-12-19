@@ -19,11 +19,15 @@ module.exports = {
       t.eq(await t.ev(`document.querySelectorAll('.lilybtn, .dlily').length`), 0, 'no per-pane / side-pane Lily buttons any more');
       const hint = (i) => t.ev(`(() => { lilyHint = ${i}; paintLilyHint(); return document.getElementById('lilyIn').placeholder; })()`);
       t.eq(await hint(0), `Ask about ${POD}`, 'names the resource you are on'); t.eq(await hint(1), 'Explain this resource'); t.eq(await hint(2), 'Why is this failing?');
-      await t.ev(`lilyHint = 0; paintLilyHint()`); await t.waitFor(`document.getElementById('lilyIn').placeholder !== 'Ask about ${POD}'`, 8000, 'the hint to rotate');
+      await t.ev(`lilyHint = 0; lilyRetype()`); // the hint is typed into the box a few characters at a time
+      await t.waitFor(`(() => { const v = document.getElementById('lilyIn').placeholder; return v.length > 1 && v.length < 'Ask about ${POD}'.length && 'Ask about ${POD}'.startsWith(v.replace('▍', '')); })()`, 3000, 'a partly typed hint');
+      await t.waitFor(`document.getElementById('lilyIn').placeholder === 'Ask about ${POD}'`, 8000, 'the whole hint');
+      await t.waitFor(`(() => { const v = document.getElementById('lilyIn').placeholder; return v !== 'Ask about ${POD}' && v.length < 'Ask about ${POD}'.length + 1; })()`, 8000, 'the hint to be erased again, then the next one typed');
     });
 
-    await t.test('⇧A focuses the box; asking from the bar opens Lily with the labels, collects now and sends the question', async () => {
-      await t.key('A'); t.eq(await t.ev(`document.activeElement.id`), 'lilyIn', '⇧A focuses the Ask Lily box');
+    await t.test('⇧A opens the Lily window; asking from the bar opens Lily with the labels, collects now and sends the question', async () => {
+      await t.key('A'); await t.waitFor(`!document.getElementById('ask').hidden && ASK.mode === 'lily'`); t.eq(await t.ev(`document.activeElement.id`), 'askQ', '⇧A opens the Lily window with the cursor in its question box, not in the top bar');
+      t.eq(t.claudeLog().length, 0, 'opening it asks nothing'); await t.ev(`document.getElementById('askClose').click()`);
       await t.ev(`document.getElementById('lilyIn').value = 'Why does the proxy sidecar keep restarting?'`);
       await t.key('Enter', {}, 'document.getElementById("lilyIn")');
       await t.waitFor(`!document.getElementById('ask').hidden && ASK.mode === 'lily'`);

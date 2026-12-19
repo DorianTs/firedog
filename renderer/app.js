@@ -1949,18 +1949,29 @@ async function runLily(question) {
 let lilyHint = 0;
 const LILY_ASKS = [(n) => `Tell me about ${n}: what it is, how it is configured and its current state.`, () => 'Explain this resource: what it does, how it is configured and anything unusual.', () => 'Why is this failing?'];
 function lilyHintText(t) { return t ? [`Ask about ${t.name}`, 'Explain this resource', 'Why is this failing?'][lilyHint % 3] : 'Ask Lily anything'; }
-function paintLilyHint() {
-  const p = activePane(); const t = p && !p.k.isApiList ? lilyTarget(p) : null;
-  const inp = $('#lilyIn'); if (inp) inp.placeholder = lilyHintText(t);
+const lilyHintNow = () => { const p = activePane(); return lilyHintText(p && p.ctx && !p.k.isApiList ? lilyTarget(p) : null); };
+const LT = { i: 0, text: '', phase: 'hold', timer: 0 }; // the hint is "typed" into the box, held, erased, then the next one
+function lilyShow(partial) { const inp = $('#lilyIn'); if (inp) inp.placeholder = partial ? LT.text.slice(0, LT.i) + '▍' : LT.text; }
+function lilyStep() {
+  clearTimeout(LT.timer);
+  let wait;
+  if (LT.phase === 'type') {
+    if (LT.i < LT.text.length) { LT.i++; lilyShow(true); wait = 38 + Math.random() * 45; }
+    else { LT.phase = 'hold'; lilyShow(false); wait = 3000; }
+  } else if (LT.phase === 'hold') { LT.phase = 'erase'; wait = 30; }
+  else if (LT.i > 0) { LT.i -= 2; if (LT.i < 0) LT.i = 0; lilyShow(true); wait = 16; }
+  else { lilyHint = (lilyHint + 1) % 3; LT.text = lilyHintNow(); LT.phase = 'type'; wait = 250; }
+  LT.timer = setTimeout(lilyStep, wait);
 }
-setInterval(() => { paintLilyHint(); }, 1000);
-setInterval(() => { lilyHint = (lilyHint + 1) % 3; paintLilyHint(); }, 4000);
+function lilyRetype() { LT.text = lilyHintNow(); LT.i = 0; LT.phase = 'type'; lilyShow(true); clearTimeout(LT.timer); LT.timer = setTimeout(lilyStep, 200); }
+function paintLilyHint() { LT.text = lilyHintNow(); LT.i = LT.text.length; LT.phase = 'hold'; lilyShow(false); clearTimeout(LT.timer); LT.timer = setTimeout(lilyStep, 3000); } // show the whole hint now
+lilyRetype();
 function lilyBarGo() {
   const p = activePane(); if (!p || !p.ctx) return;
   const t = p.k.isApiList ? null : lilyTarget(p), typed = $('#lilyIn').value.trim();
   // an empty box asks what the hint says
   openLily(p, typed || (t ? LILY_ASKS[lilyHint % 3](t.name) : ''));
-  $('#lilyIn').value = '';
+  $('#lilyIn').value = ''; paintLilyHint();
 }
 $('#lilyGo').onclick = lilyBarGo;
 $('#lilyIn').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); lilyBarGo(); } else if (e.key === 'Escape') { $('#lilyIn').value = ''; $('#lilyIn').blur(); } e.stopPropagation(); };
@@ -2062,7 +2073,7 @@ document.addEventListener('keydown', (e) => {
     case 'c': p.openAndFocus('containers'); break;
     case 'X': e.preventDefault(); p.relOpen(); break; // related resources (Shift+x)
     case 'a': e.preventDefault(); askShortcut(); break;
-    case 'A': e.preventDefault(); $('#lilyIn').focus(); break; // the Ask Lily box in the top bar
+    case 'A': e.preventDefault(); openLily(p); break; // opens the Lily window (the question box in it has the focus)
     case 'o': argoOpen(p); break;
     case 's': if (p.kind === 'pods') p.openDrawer('shell'); else p.doScale(); break;
     case 'e': p.doEdit(); break;
