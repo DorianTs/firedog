@@ -4,6 +4,24 @@ All notable changes to Firedog are documented here. This file is maintained by
 [release-please](https://github.com/googleapis/release-please) from Conventional Commit messages;
 see [docs/RELEASING.md](docs/RELEASING.md).
 
+## [0.2.0](https://github.com/DorianTs/firedog/compare/v0.1.0...v0.2.0) (2026-12-20)
+
+
+### Features
+
+* Ask Lily: ask any question about a resource (or none), with removable labels, and summarize logs ([8f11819](https://github.com/DorianTs/firedog/commit/8f11819c1ac1c68ce00c987944c7e861d6d34834))
+* browse every resource type the cluster serves ([#12](https://github.com/DorianTs/firedog/issues/12)) ([ebe8b16](https://github.com/DorianTs/firedog/commit/ebe8b1679f0a9db318def7a2ba23eed3215e33c9))
+* guarded edit (e) with server-side dry run, diff, conflict detection and confirmations ([8f11819](https://github.com/DorianTs/firedog/commit/8f11819c1ac1c68ce00c987944c7e861d6d34834))
+* merged multi-pod logs for workloads and services ([8f11819](https://github.com/DorianTs/firedog/commit/8f11819c1ac1c68ce00c987944c7e861d6d34834))
+* open a resource's ArgoCD application (o, :argocd) ([8f11819](https://github.com/DorianTs/firedog/commit/8f11819c1ac1c68ce00c987944c7e861d6d34834))
+* related resources view (X) in the side pane, Enter shows the resource in the list ([8f11819](https://github.com/DorianTs/firedog/commit/8f11819c1ac1c68ce00c987944c7e861d6d34834))
+* s stops following logs, left and right switch side pane tabs, tidier side pane header ([8f11819](https://github.com/DorianTs/firedog/commit/8f11819c1ac1c68ce00c987944c7e861d6d34834))
+
+
+### Bug Fixes
+
+* editing and deleting discovered resource types (kubectl prints verbs comma separated) ([8f11819](https://github.com/DorianTs/firedog/commit/8f11819c1ac1c68ce00c987944c7e861d6d34834))
+
 ## 0.1.0 (2026-12-12)
 
 First public release. A fiery, modern, keyboard-first desktop UI for Kubernetes, inspired by k9s. macOS (Apple Silicon) only.
