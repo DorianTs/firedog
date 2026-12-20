@@ -1,6 +1,6 @@
 {
   "name": "firedog",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Firedog - a fiery, modern desktop UI for Kubernetes (k9s-inspired)",
   "main": "main.js",
   "scripts": {
