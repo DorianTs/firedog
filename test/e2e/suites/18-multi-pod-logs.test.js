@@ -31,7 +31,8 @@ module.exports = {
       const pods = new Set(ls.slice(0, 24).map((l) => l[0] + l[1])); t.ok(pods.size > 1, 'the first lines are interleaved, not one pod after another');
     });
     await t.test('every line carries a short pod prefix (with the container when a pod has several) in a stable colour per pod', async () => {
-      await t.waitFor(`${P}.$('.dbody .l-pod')`);
+      // wait until every stream has delivered (a slow CI runner paints the first pod before the others arrive)
+      await t.waitUntil(async () => { const x = await dom(); return new Set(x.map((y) => y[1])).size >= 4; }, 20000, 'lines from all four pod/container streams');
       const d = await dom(); t.ok(d.length >= 24);
       t.eq([...new Set(d.map((x) => x[1]))].sort(), ['q8w1n/app', 'q8w1n/sidecar', 'x2k9p/app', 'x2k9p/sidecar']);
       const byPod = {}; d.forEach(([i, , col]) => { (byPod[i] = byPod[i] || new Set()).add(col); });
